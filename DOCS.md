@@ -30,10 +30,10 @@ worker) and the vim/Lezer chunks load on demand as separate chunks.
 
 ```
 index.html                 app shell markup (sidebar, tabs, toolbar, modals, …)
-vite.config.js             static build config + plugin that copies themes/ to dist/themes
+vite.config.js             static build config (outDir dist/, base ./)
 package.json               scripts + frontend dependencies
-themes/                    built-in themes as individual CSS files
-  default.css              Default (Yttrium) theme — also compiled into Rust via include_str!
+themes/                    embedded sources for built-in themes, one CSS file each
+  default.css              Default (Yttrium) theme — compiled into Rust via include_str!
   github-light.css         GitHub Light
   github-dark.css          GitHub Dark
   catppuccin-mocha.css     Catppuccin Mocha
@@ -54,6 +54,7 @@ src/                       frontend modules (loaded from src/main.js)
   live-preview.js          live-preview decorations/widgets + task toggle
   graph.js                 canvas graph view (physics, camera, interactions)
   pdf-viewer.js            lazy PDF.js canvas viewer
+  platform.js              IS_MAC / MOD_LABEL / MOD_COMBO / isPrimaryMod / modClick helpers
   styles.css               base UI styling + fallback CSS variables
   tauri.js                 thin bridge to window.__TAURI__ (invoke/convertFileSrc)
 src-tauri/
@@ -65,8 +66,8 @@ src-tauri/
   src/main.rs              calls yttrium_lib::run()
   src/lib.rs               all Tauri commands, graph scanning, menu setup, tests
 tests/
-  mock-tauri.js            in-browser mock of the Rust IPC layer (reads themes/default.css)
-  e2e.mjs                  Playwright end-to-end test (107 checks)
+  mock-tauri.js            in-browser mock of the Rust IPC layer (themes fixtures from themes/*.css)
+  e2e.mjs                  Playwright end-to-end test (150 checks, incl. Linux keybindings)
 SPEC.md                    original specification
 ```
 
@@ -95,11 +96,12 @@ configured in Tauri. After changing frontend code while `cargo tauri dev` is
 running, rebuild/reload the app (restart `cargo tauri dev`) so the embedded dist
 is refreshed.
 
-`vite.config.js` includes a small `yttrium-themes` plugin: during builds it
-copies every `themes/*.css` file verbatim to `dist/themes/` (and it serves
-`/themes/*.css` from the source folder under `vite`/`vite preview`). The
-frontend loads a preset with `fetch('./themes/<id>.css')`, so each theme remains
-a separate CSS file in the bundle rather than being bundled into one stylesheet.
+Built-in theme CSS files are **not** shipped as frontend assets. They are
+compiled into the Rust binary with `include_str!("../../themes/<id>.css")` (see
+`BUILTIN_THEMES` in `src-tauri/src/lib.rs`) and written out as individual
+`<id>.css` files into the user's config `themes/` directory on startup/list.
+The frontend receives every theme's CSS from the backend (`list_themes`) rather
+than fetching files from `dist/`.
 
 Release profile in `src-tauri/Cargo.toml`: `opt-level = "s"`, `lto = true`,
 `codegen-units = 1`, `panic = "abort"`, `strip = true`. The current macOS build
@@ -113,17 +115,23 @@ is arm64 only (3.8 MB `.app`); for other architectures use
 
 - The static server in `tests/e2e.mjs` serves `dist/` on a random localhost port.
 - `tests/mock-tauri.js` injects `window.__TAURI__` via `page.addInitScript` before
-  app code runs. It implements an in-memory vault for every command; `files` is a
-  map of relative path → text, `dirs` is a list of folder paths, `pdfBase64`
-  supplies bytes for `.pdf` files, and `calls` records every invocation so tests
-  can assert backend interactions. `mock.settings` / `mock.theme` reflect saved
-  settings/theme. Its `DEFAULT_THEME` export is read directly from
-  `themes/default.css`.
-- Preset themes are fetched from the static server at
-  `http://127.0.0.1:<port>/themes/<id>.css`, so the build must have copied them
-  into `dist/themes/`. The theme tests cover preset selection/preview/cancel,
-  persistence of `settings.theme`, copying a preset to Custom CSS, live custom
-  editing, saving/resetting custom CSS, and switching back to Default.
+  app code runs. It implements an in-memory vault and an in-memory themes map
+  for every command; `files` is a map of relative path → text, `dirs` is a list
+  of folder paths, `pdfBase64` supplies bytes for `.pdf` files, `themes` is an
+  array of `{ id, name, css, builtin, defaultCss }` seeded by the test from
+  `themes/*.css`, and `calls` records every invocation so tests can assert
+  backend interactions. `mock.settings` and `mock.themes` reflect saved
+  settings/theme files. Its `DEFAULT_THEME` export reads `themes/default.css`.
+- The theme tests cover selecting/editing built-in theme files, cancel/restore,
+  creating multiple custom theme files, grouping in the dropdown, external file
+  edits reloading on focus, two-step delete, resetting built-in themes to their
+  embedded default CSS, and persistence of `settings.theme`.
+- A third browser context overrides `navigator.platform`/`userAgent` to Linux
+  and verifies Ctrl-based tooltips/hints, Ctrl+`+`/`-`/`0` zoom (Meta does not
+  zoom), Ctrl-only wikilink opening, and Ctrl+W close-tab handling.
+- Other checks cover interface zoom persistence, plain-click vs Cmd/Ctrl-click
+  behavior for wikilinks and markdown links (including clicking elsewhere on the
+  same line), toolbar show/hide persistence, and image/PDF/theme rendering.
 - The suite launches Chromium via `playwright-core` using
   `/Applications/Helium.app/Contents/MacOS/Helium` by default. Change
   `executablePath` in `tests/e2e.mjs` (or install Playwright's Chromium) on
@@ -169,15 +177,31 @@ Registered in `run()` via `tauri::generate_handler!`:
 | `open_in_default_app` | `root`, `rel` | `open` / `xdg-open` / `cmd /C start` |
 | `open_url` | `url` | Only `http://`, `https://`, `mailto:` |
 | `get_settings` / `save_settings` | `settings` | JSON at app config dir `settings.json` |
-| `get_theme` / `save_theme` / `reset_theme` | `css` | Custom theme file at app config dir `theme.css`, seeded from `DEFAULT_THEME_CSS`. The UI uses `get_theme`/`save_theme` for Custom CSS; `reset_theme` resets the file to `DEFAULT_THEME_CSS` (the Theme modal's “Reset Custom CSS” loads the same default CSS into the editor slot and saves via `save_theme` when confirmed). |
-| `theme_file_path` | — | Absolute path of the custom `theme.css` shown in the Theme modal |
+| `list_themes` | — | Seeds built-in themes if missing, reads every `.css` in config `themes/`, returns `ThemeFile[] { id, name, css, builtin }` (built-ins first, then custom sorted by name) |
+| `create_theme` | `name`, `css` | Sanitizes display name, slugifies to a unique safe id (`ocean-blue`, `ocean-blue-2`, …), writes `themes/<id>.css` with a leading `/* Name: … */` header, returns the new `ThemeFile` |
+| `save_theme_file` | `id`, `css` | Overwrites existing `themes/<id>.css` (built-in or custom) and returns the updated `ThemeFile` |
+| `delete_theme` | `id` | Removes a custom theme file; built-in ids are rejected |
+| `default_theme_css` | `id` | Returns the embedded original CSS for a built-in theme (used by “Reset to Built-in Default” without writing the file) |
+| `theme_dir_path` | — | Absolute path of the config `themes/` directory, shown in the Theme modal |
 | `scan_graph` | `root`, `folders` | Returns `{ nodes, edges }` for markdown files |
 
-`DEFAULT_THEME_CSS` is `include_str!("../../themes/default.css")`, so the Rust
-seed/reset CSS and the frontend `themes/default.css` are a single source of
-truth. Built-in preset themes (`github-dark`, `monokai`, …) are not handled by
-the backend: they are separate CSS files served by the frontend from
-`themes/`/`dist/themes/` and selected by id.
+**Theme file storage:** Every theme — including all pre-installed presets — is
+stored as its own `.css` file under `<app_config_dir>/themes/`:
+
+- `BUILTIN_THEMES` in `lib.rs` lists `(id, display name, include_str!("../../themes/<id>.css"))`
+  for all 14 built-in themes. `DEFAULT_THEME_CSS` is
+  `include_str!("../../themes/default.css")`.
+- `seed_builtin_themes()` creates `themes/` and writes each built-in file if it
+  is missing (existing files are never overwritten, so user edits persist).
+- **Legacy migration:** if the old single `<app_config_dir>/theme.css` exists,
+  differs from the default CSS, and `themes/custom.css` does not exist, its body
+  is migrated to `themes/custom.css` with a `/* Name: Custom */` header and the
+  legacy file is removed. A previous `settings.theme == "custom"` then resolves
+  to that file.
+- Custom file ids are restricted to `[a-z0-9_-]` (max 80 chars); display names
+  are read from a leading `/* Name: … */` comment, falling back to the file
+  stem. The file stem remains the stable id used in `settings.theme`.
+- Theme file read/write errors are returned as `Err(String)` → toast in the UI.
 
 Settings shape (`Settings`, snake_case JSON; `#[serde(default)]` fills missing
 fields from `Default` so older `settings.json` files keep working):
@@ -188,6 +212,7 @@ fields from `Default` so older `settings.json` files keep working):
   "vim_mode": true,
   "show_toolbar": true,
   "theme": "default",
+  "zoom": 1.0,
   "graph_folders": [],
   "sidebar_width": null
 }
@@ -197,11 +222,12 @@ fields from `Default` so older `settings.json` files keep working):
 - `sidebar_width` is `null` unless the user dragged the resizer.
 - `show_toolbar` controls visibility of the markdown formatting toolbar (toggled
   from the sidebar footer button).
-- `theme` is a built-in preset id from `PRESET_THEMES` in `src/app.js`
+- `theme` is the id of a theme file in config `themes/` — a built-in id
   (`default`, `github-light`, `github-dark`, `catppuccin-mocha`,
   `catppuccin-latte`, `monokai`, `dracula`, `nord`, `gruvbox-dark`,
   `gruvbox-light`, `solarized-light`, `solarized-dark`, `one-dark`,
-  `tokyo-night`) or `"custom"` to use the custom `theme.css`.
+  `tokyo-night`) or a custom id such as `ocean-blue`.
+- `zoom` is the interface zoom factor (clamped 0.6–2.0 in 0.1 steps, default 1).
 
 Config directory is Tauri's `app_config_dir()` for identifier
 `com.yttrium.app`. Settings saved to disk by the frontend always include all of
@@ -260,12 +286,12 @@ the fields above (`saveSettingsSoon`).
 Holds the single mutable `state` object and all UI orchestration:
 
 - **State:** `settings` (defaults: `last_vault: null`, `vim_mode: true`,
-  `show_toolbar: true`, `theme: 'default'`, `graph_folders: []`,
+  `show_toolbar: true`, `theme: 'default'`, `zoom: 1`, `graph_folders: []`,
   `sidebar_width: null`), `vaultPath`, `tree`, file/folder indexes
   (`filePaths`, `folders`, `fileMapLower`, `folderSet`), `tabs`,
   `activeTabId`, `sidebarView` (`files` | `graph`), collapsed folders,
-  `selectedFolder`, `themeCss` (currently applied CSS), `customThemeCss`
-  (cached contents of the custom `theme.css`), `graphData`, `graphView`,
+  `selectedFolder`, `themes` (array of `{ id, name, css, builtin }` from
+  `list_themes`), `themeCss` (currently applied CSS), `graphData`, `graphView`,
   `editor`, `pdfViewer`, `vimModeLabel`.
 - **Tab records:** `{ id, path, kind: 'md' | 'pdf', title, content,
   savedContent, dirty, state (CM EditorState), stateVim, selection, scrollTop,
@@ -310,34 +336,55 @@ Holds the single mutable `state` object and all UI orchestration:
   `settings.graph_folders`, save settings, and rescan. `refreshGraph` uses a
   sequence counter to discard stale responses; `scheduleGraphReload` debounces
   rescans after edits/saves while the graph is open.
-- **Themes:** `PRESET_THEMES` lists the built-in theme ids/labels and
-  `CUSTOM_THEME_ID = 'custom'`; `presetThemeCache` memoizes fetched CSS.
-  `loadPresetTheme(name)` fetches `./themes/<name>.css` (falling back to
-  `default`), and `loadActiveTheme()` resolves `settings.theme` at boot —
-  preset id via fetch, or `custom` via `invoke('get_theme')` — then calls
-  `applyTheme` (which updates `<style id="yttrium-theme">` and refreshes the
-  graph theme). `openThemeModal` builds a modal with a `<select id="theme-select">`
-  (built-ins + “Custom CSS (editable)”), read-only CSS preview for presets
-  (previewing immediately on select), editable textarea + live preview for
-  Custom CSS, **Copy to Custom CSS** (copies the currently shown CSS into the
-  custom slot and switches to custom), and **Reset Custom CSS** (loads
-  `themes/default.css` into the custom slot). Confirm saves `settings.theme`
-  (preset) or `save_theme` + `settings.theme = 'custom'` (custom); Cancel calls
-  `applyTheme(originalCss)` so previews never leak. On window focus, the app
-  reloads `theme.css` from disk only when the active theme is `custom`, and
-  refreshes the folder tree.
+- **Themes:** all themes come from the backend (`list_themes` returns every
+  theme file with its CSS). `loadThemes()` fills `state.themes`,
+  `findTheme(id)` looks one up, and `loadActiveTheme()` picks
+  `settings.theme` (falling back to `default`/first) then calls `applyTheme`
+  (updates `<style id="yttrium-theme">` and refreshes the graph). On window
+  focus, `reloadThemesFromDisk()` re-reads the theme files and re-applies the
+  active theme if its CSS changed (or falls back to Default if the file was
+  deleted); `openThemeModal` also reloads the list every time it opens.
+  `openThemeModal` builds a modal with:
+  - `<select id="theme-select">` with `Built-in themes` and `Custom themes`
+    optgroups; selecting a theme previews its CSS immediately; the textarea is
+    editable for every theme and live-previews changes; an “Unsaved preview”
+    hint appears when the editor differs from the stored file.
+  - **New Theme…** toggles an inline name form; **Create from current CSS**
+    invokes `create_theme({ name, css })`, appends the returned theme, selects
+    and previews it (the `.css` file is written immediately).
+  - **Reset to Built-in Default** (built-ins only) loads
+    `default_theme_css(id)` into the editor; **Delete Theme** (customs only) is
+    a two-step button that calls `delete_theme`, removing the file and falling
+    back to Default if it was active.
+  - **Save Theme** writes the current textarea via `save_theme_file(id, css)`,
+    updates the in-memory list, sets `settings.theme`, applies the CSS and
+    persists settings; Cancel/Close calls `applyTheme(originalCss)` so previews
+    do not leak.
 - **Toolbar toggle:** the `#toolbar-toggle` button in the sidebar footer flips
   `settings.show_toolbar`, updates its ON/OFF pill, calls
   `updateToolbarVisibility()` (which also requires an active markdown tab and no
   open graph), and persists through `saveSettingsSoon`.
+- **Interface zoom:** `applyZoom(value)` clamps to 0.6–2.0 (0.1 steps),
+  sets `document.body.style.zoom`, requests a CodeMirror re-measure and
+  resizes the graph; `zoomBy`/`resetZoom` wrap it for the keyboard shortcuts
+  and show a toast. Zoom is persisted in `settings.zoom` and applied at boot.
+  CSS sizes `#app` with `width/height: 100%` (not `vw/vh`) so zooming the body
+  scales the interface without overflow.
+- **Platform-aware labels:** `applyPlatformLabels()` rewrites toolbar/sidebar
+  tooltips using `MOD_COMBO` (`⌘` on macOS, `Ctrl+` elsewhere); tab close and
+  welcome hints use the same helpers from `src/platform.js`.
 - **Modals & menus:** `openModal`/`modalConfirm`/`modalCancel` back
   `confirmModal`, `promptModal` (validation, error slot, base-name selection) and
   the theme modal. `showContextMenu` builds custom menus. Global `Escape`/
   `Enter` handling lives in the window keydown listener.
-- **Shortcuts (window bubble listener, skips `defaultPrevented`):** `⌘S` save,
-  `⌘O` pick/open vault, `⌘N` new note, `⌘W` close tab. CodeMirror handles
-  `Mod-b/i/e/k`, search `Mod-f`, and undo/redo; the window listener deliberately
-  does not intercept `⌘Z` so CodeMirror/vim history works.
+- **Shortcuts (window bubble listener, skips `defaultPrevented`):** uses
+  `isPrimaryMod(e)` from `src/platform.js` (Meta on macOS, Ctrl on Linux/Windows).
+  `Mod+S` save, `Mod+O` pick/open vault, `Mod+N` new note, `Mod+W` close tab.
+  Zoom shortcuts run before the modal-open check so they work everywhere:
+  `Mod` + `+`/`=` zoom in, `Mod` + `-`/`_` zoom out, `Mod` + `0` reset.
+  CodeMirror handles `Mod-b/i/e/k`, search `Mod-f`, and undo/redo (its `Mod-`
+  keymap is platform-aware); the window listener deliberately does not intercept
+  `Mod+Z` so CodeMirror/vim history works.
 - **Vim toggle:** `setVimEnabled(enabled)` sets `settings.vim_mode`, calls
   `editor.setVimEnabled` (reconfigures the CM compartment), records the active
   tab's `stateVim`/state, saves settings. `CmEditor.showTab` reconciles inactive
@@ -386,15 +433,20 @@ Owns the single `EditorView` mounted in `#editor-host` and swaps
   `FencedCode` node's fence lines; `insertHorizontalRule`; `insertLinkCommand`;
   `clearHeading`.
 - **DOM event handlers (capture phase on `view.dom`):**
-  - `mousedown` on `[data-wikilink-target]` (rendered chips): prevent default,
-    stop propagation, open target. This must happen on mousedown because
-    CodeMirror would otherwise move the cursor to that line and replace the chip
-    before `click` fires.
+  - `mousedown` on `[data-wikilink-target]` (chip widget or active-line
+    `cm-wikilink` mark): if `isPrimaryMod(e)` (⌘ on macOS, Ctrl on Linux),
+    prevent default, stop propagation and call `onOpenWikilink(target)`. Plain
+    clicks fall through to CodeMirror so the caret moves to the line and the raw
+    Markdown is revealed for editing. Handling on mousedown avoids CodeMirror
+    replacing the chip before `click` fires.
+  - `mousedown` on `.cm-link`: same rule — `isPrimaryMod(e)` opens
+    `dataset.href`; plain clicks just edit. Only the label text is wrapped in
+    `.cm-link`, so there is no line-wide regex/position fallback anymore; clicking
+    elsewhere on a line with a link can never open it. (An earlier
+    `posAtCoords` + line regex could match when clicking at line start/end.)
   - `mousedown` on `.cm-task-checkbox`: prevent default, `view.posAtDOM`,
-    `toggleTaskAt`.
-  - `click`: chip fallback; `Cmd/Ctrl`-click on `<a>` (rare) opens externally;
-    otherwise `view.posAtCoords` + line regex checks for raw `[[...]]` wikilinks
-    (click opens) and `Cmd/Ctrl`-click on markdown links `[text](url)`.
+    `toggleTaskAt` (plain click is intended for checkboxes).
+  - `click`: only guards checkbox clicks so the widget does not toggle twice.
 - **API used by app:** `showTab`, `saveTabState`, `setVimEnabled`, `getContent`,
   `setContent`, `focus`, `refreshPreview`, `insertText`, `insertLink`,
   `insertWikilink`, `runCommand(name)` (bold, italic, strike, inlineCode,
@@ -424,7 +476,8 @@ selection change, viewport change, or a `refreshPreviewEffect` dispatch.
    | `EmphasisMark`, `StrikethroughMark`, `CodeMark`, `LinkMark` (not in fence/image) | hidden inactive / dimmed active |
    | `QuoteMark` | hidden inactive / dimmed active |
    | `URL`, `LinkTitle` (not Image/Autolink) | hidden inactive / dimmed active; autolink URL kept visible |
-   | `Autolink`, `Link` (not `[[…]]`) | `cm-link` mark over node; wikilink-shaped `Link` nodes skipped so regex handling wins |
+   | `Autolink` | `cm-link` mark over the node with `data-href` and platform-specific `title` attributes |
+   | `Link` (not `[[…]]`) | `cm-link` mark only over the label text between `[` and `]` with `data-href`/`title`; marks/URL still hidden inactive, dimmed active; wikilink-shaped `Link` nodes skipped so regex handling wins |
    | `Image` | inactive: replace with `ImageWidget` (resolve relative via `callbacks.resolveImage`, data/http passed through); active: `cm-image-source`; children skipped |
    | `ListMark` | ordered: `cm-list-number`; bullet inactive: replace with `•` `TextWidget`; active: dimmed; on task lines: hidden plus following space |
    | `TaskMarker` | always replaced with `CheckboxWidget` (checked from text) |
@@ -437,16 +490,19 @@ selection change, viewport change, or a `refreshPreviewEffect` dispatch.
 5. Wikilink pass (outside syntax tree): for each regex match in visible lines,
    resolve existence via `callbacks.resolveWikilink`. Inactive lines become a
    `WikiLinkWidget` chip (`span.cm-wikilink-chip[data-wikilink-target]`, `.missing`
-   when unresolved, alias or filename minus `.md` as label); active lines get a
-   `cm-wikilink` mark over the raw `[[…]]` text.
+   when unresolved, alias or filename minus `.md` as label, title
+   “⌘-click/Ctrl-click to open …”); active lines get a `cm-wikilink` mark over
+   the raw `[[…]]` text **with `data-wikilink-target` and the same title**, so
+   the click handler can identify the exact link element on both active and
+   inactive lines.
 
 Decorations are combined with `Decoration.set(decos, true)` (sorting handled by
 CodeMirror). Widgets: `TextWidget`, `WikiLinkWidget`, `CheckboxWidget`,
 `HrWidget`, `ImageWidget` (error state shows “Image not found”). `eq` methods
 allow reuse. `ignoreEvent` returns `false` on text/wikilink/image widgets so
-clicks can move the cursor onto that line and reveal raw Markdown; checkbox and
-chip interactions are intercepted in capture-phase mousedown handlers in
-`cm-editor.js`.
+plain clicks move the cursor onto that line and reveal raw Markdown; checkbox
+clicks and Cmd/Ctrl-clicks on links are intercepted in capture-phase mousedown
+handlers in `cm-editor.js`.
 
 `toggleTaskAt(view, pos)` finds the task marker on the line and replaces the
 space/`x` char between brackets with the toggled value using a normal transaction
@@ -505,27 +561,53 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
 - `convertFileSrc(path)` → `window.__TAURI__.core.convertFileSrc`.
 - `listen` helper (currently unused, kept for future events).
 
+### `src/platform.js`
+
+Tiny platform-detection module (imported by `app.js`, `cm-editor.js`,
+`live-preview.js`):
+
+- `IS_MAC` — regex on `navigator.platform + navigator.userAgent`.
+- `MOD_LABEL` (`⌘` / `Ctrl`) and `MOD_COMBO` (`⌘` / `Ctrl+`, for tooltips like
+  `Ctrl+O`).
+- `isPrimaryMod(event)` — Meta on macOS, Ctrl on Linux/Windows. Used for
+  app shortcuts, zoom, and Cmd/Ctrl-click link opening.
+- `modClickLabel()` / `modClickTitle(action)` — tooltip text (`⌘-click` vs
+  `Ctrl-click`).
+
+Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
+
 ### `src/styles.css` & theming
 
 - `:root` declares fallback values for every theme variable; the injected
-  `<style id="yttrium-theme">` (from the selected preset file or the custom
-  `theme.css`) is appended after the stylesheet and overrides them.
-- Built-in themes live as one CSS file each in `themes/` (e.g.
+  `<style id="yttrium-theme">` (from the active theme file's CSS) is appended
+  after the stylesheet and overrides them.
+- Built-in theme sources live as one CSS file each in `themes/` (e.g.
   `themes/github-dark.css`, `themes/catppuccin-mocha.css`). Each sets the colour
   variables; typography/layout variables inherit from the `:root` fallbacks.
   `themes/default.css` also sets typography/layout and is the complete reference
-  theme.
+  theme. At runtime **all** themes (built-in and custom) are individual `.css`
+  files in `<app_config_dir>/themes/`; the backend seeds/reads/writes those files
+  and the frontend never fetches theme CSS from `dist/`.
 - Layout: flex `#app` → fixed-width resizable `#sidebar`, 4px `#resizer`,
   flexible `#main` with tab bar, formatting toolbar, content area and status bar.
   The sidebar footer holds compact **Vim**, **Toolbar**, and **Theme** buttons
   (wrapping onto multiple rows when the sidebar is narrow).
+- `html`, `body` and `#app` use `width/height: 100%` (not `vw`/`vh`) so
+  `document.body.style.zoom` scales the whole interface (including fixed
+  modals/menus) without overflow; zoom is applied in `app.js` (`applyZoom`).
 - `[hidden] { display: none !important; }` is relied on heavily by JS toggles.
 - CodeMirror chrome (search panel, selection, panels, cursor) is themed via
   `EditorView.theme` in `cm-editor.js`; WYSIWYG styles live in
   `livePreviewTheme` (`EditorView.baseTheme`) plus a small styles.css block
   overriding the vim block cursor (`.cm-fat-cursor`) with the accent theme.
 - Theme modal chrome lives in `styles.css`: `.theme-select-row`, `#theme-select`,
-  `.theme-actions-row`, `.theme-mode-hint`, `.theme-textarea.readonly`.
+  `.theme-actions-row`, `.theme-new-row`, `#theme-new-name`,
+  `.theme-mode-hint`, `.theme-textarea` (always editable now), danger button
+  styling, and `.theme-path`.
+- Only **link label text** is wrapped in `.cm-link`/`.cm-wikilink` spans (and
+  inactive wikilinks are `.cm-wikilink-chip` widgets); the click handlers in
+  `cm-editor.js` depend on those elements plus their `data-href` /
+  `data-wikilink-target` attributes.
 - Modals/context menu/toasts use CSS vars and simple keyframes. Modal bodies
   scroll (`overflow-y: auto`) so the theme modal fits small windows.
 
@@ -540,22 +622,28 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
 - **Adding a built-in preset:**
   1. Create `themes/<id>.css` with a `:root { … }` block of variables (copy
      `themes/default.css` or another theme as a starting point).
-  2. Add `{ id: '<id>', label: 'Display Name' }` to `PRESET_THEMES` in
-     `src/app.js` (order is the dropdown order).
-  3. Document it in `README.md`'s theme table and `DOCS.md`.
-  4. `npm run build` copies the new CSS file into `dist/themes/`; no Rust change
-     is needed because preset themes are frontend assets fetched by id.
-- **Custom theme:** the user's custom CSS lives in app config dir `theme.css`
-  (never bundled). `Custom CSS` in the modal edits it via `get_theme`/
-  `save_theme`; `Copy to Custom CSS` seeds it from any preset; `Reset Custom CSS`
-  loads `themes/default.css` into the editor slot. Selecting a built-in theme
-  does not overwrite the custom file.
-- **Precedence:** on boot `loadActiveTheme()` picks exactly one source — the
-  preset CSS file named by `settings.theme`, or the custom `theme.css` when
-  `theme === 'custom'` — and replaces the contents of `<style id="yttrium-theme">`.
-- **Preset CSS fetch:** `fetch('./themes/<id>.css', { cache: 'no-store' })`; in
-  production this resolves under Tauri's asset origin, and in tests the static
-  server serves `dist/themes/`.
+  2. Add a `BuiltinTheme { id, name, css: include_str!("../../themes/<id>.css") }`
+     entry to `BUILTIN_THEMES` in `src-tauri/src/lib.rs` (order is the dropdown
+     order). No frontend list needs editing — the frontend renders whatever
+     `list_themes` returns.
+  3. Add the id to `BUILTIN_THEME_ORDER` / `BUILTIN_THEME_NAMES` in
+     `tests/e2e.mjs` so the mock exposes it, and document it in `README.md` and
+     `DOCS.md`.
+  4. Rebuild; existing users get the new file seeded into their `themes/`
+     directory on next launch. Do not modify files in a user's `themes/` folder
+     unless adding a previously missing built-in.
+- **Custom themes (multiple):** created via `create_theme(name, css)` — the
+  backend slugifies the display name into a unique safe file id and writes
+  `themes/<id>.css` containing a `/* Name: Display Name */` header followed by
+  the CSS. Users can edit any theme file (built-in or custom) in the modal; Save
+  Theme writes via `save_theme_file`. Custom themes can be deleted; built-ins
+  can be reset in the editor to their embedded default via
+  `default_theme_css(id)`. Legacy single `theme.css` files that differ from the
+  default are migrated to `themes/custom.css` by `seed_builtin_themes`.
+- **Precedence / loading:** on boot `loadActiveTheme()` calls `list_themes` and
+  applies the CSS of the theme named by `settings.theme` (falling back to
+  `default` if the id is missing). `reloadThemesFromDisk()` repeats this on
+  window focus. There is no `fetch()` of theme files from the frontend.
 
 ## Common tasks & gotchas
 
@@ -564,9 +652,20 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
   `[[wikilinks]]` inside notes. After rename, missing-link chips reflect the new
   file index via `editor.refreshPreview()`.
 - **External file changes:** there is no filesystem watcher. Window focus
-  refreshes the tree and, when the active theme is Custom CSS, reloads
-  `theme.css`; open note contents are not reloaded automatically (use `:e` in
-  vim or reopen the tab). Autosave could overwrite concurrent external edits.
+  refreshes the tree and reloads the theme list/files from disk (re-applying the
+  active theme if its CSS changed); open note contents are not reloaded
+  automatically (use `:e` in vim or reopen the tab). Autosave could overwrite
+  concurrent external edits.
+- **Links require a platform-modifier click on the link text only:** use
+  `isPrimaryMod` (⌘ on macOS, Ctrl on Linux/Windows) and the `.cm-link` /
+  `[data-wikilink-target]` elements; never reintroduce line-level regex or
+  `posAtCoords` matching, which caused clicks anywhere on a line (especially at
+  line start/end) to open links. Plain clicks must fall through to CodeMirror.
+- **Zoom** is CSS `zoom` on `document.body` (not Tauri's webview zoom API), so it
+  works identically in Chromium tests and WKWebView/WebKitGTK. Keep `#app` at
+  100% width/height rather than `100vw/100vh` or zooming causes overflow. Zoom
+  shortcuts check `isPrimaryMod` (Meta on macOS, Ctrl on Linux; Meta is ignored
+  on Linux).
 - **Git/LFS:** `node_modules/`, `dist/`, `src-tauri/target/`, `src-tauri/gen/`
   are ignored. Build artifacts including `Yttrium.app` live under
   `src-tauri/target/release/bundle/`.
@@ -575,9 +674,13 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
   `README.md` for distro commands). `cargo tauri build` produces `.deb`, `.rpm`
   and `.AppImage` bundles under `src-tauri/target/release/bundle/`. Platform
   openers are cfg-gated (`open`, `xdg-open`, `cmd /C start`); config lives at
-  `~/.config/com.yttrium.app/`; tooltips still display macOS `⌘` glyphs, but
-  shortcuts use `Ctrl` on Linux/Windows. The asset protocol scope may need
-  adjusting for non-home drives.
+  `~/.config/com.yttrium.app/` with themes in `themes/*.css`. Default
+  keybindings/tooltips are platform-aware via `src/platform.js`: Ctrl+letter
+  shortcuts, Ctrl+`+`/`-`/`0` zoom, Ctrl+click to open links (Meta/`⌘` is ignored
+  on Linux), and tooltips show `Ctrl+O` etc. Note the Linux test context
+  dispatches Ctrl+W synthetically because headless Chromium intercepts the
+  browser-level accelerator. The asset protocol scope may need adjusting for
+  non-home drives.
 - **Windows:** platform opener is `cmd /C start`; config lives under
   `%APPDATA%\com.yttrium.app\`; not currently packaged/tested in CI.
 - **Signing/distribution:** builds are ad-hoc/linker-signed and arm64 on this

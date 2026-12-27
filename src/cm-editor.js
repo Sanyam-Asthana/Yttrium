@@ -23,6 +23,7 @@ import {
 import { tags as t } from '@lezer/highlight';
 import { vim, Vim, getCM } from '@replit/codemirror-vim';
 import { livePreview, refreshPreviewEffect, toggleTaskAt } from './live-preview.js';
+import { isPrimaryMod } from './platform.js';
 
 // ---------------------------------------------------------------------------
 // Vim Ex commands (registered once; they dispatch to the active editor)
@@ -663,17 +664,38 @@ export class CmEditor {
 
   installDomHandlers() {
     const dom = this.view.dom;
-    // Checkbox toggles & wikilink chips: intercept before CodeMirror handles them.
+
+    // Links open only on a platform-modifier click (⌘ on macOS, Ctrl on
+    // Linux/Windows) on the link text/widget itself. Plain clicks fall through
+    // to CodeMirror so the caret moves to the line for editing.
     dom.addEventListener(
       'mousedown',
       (e) => {
-        const chip = e.target.closest && e.target.closest('[data-wikilink-target]');
-        if (chip) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.callbacks.onOpenWikilink?.(chip.dataset.wikilinkTarget);
+        if (e.button !== 0) return;
+        const mod = isPrimaryMod(e);
+
+        const wiki = e.target.closest && e.target.closest('[data-wikilink-target]');
+        if (wiki) {
+          if (mod) {
+            e.preventDefault();
+            e.stopPropagation();
+            const target = wiki.dataset.wikilinkTarget;
+            if (target) this.callbacks.onOpenWikilink?.(target);
+          }
           return;
         }
+
+        const link = e.target.closest && e.target.closest('.cm-link');
+        if (link) {
+          if (mod) {
+            e.preventDefault();
+            e.stopPropagation();
+            const href = link.dataset.href;
+            if (href) this.callbacks.onOpenLink?.(href);
+          }
+          return;
+        }
+
         const checkbox = e.target.closest && e.target.closest('.cm-task-checkbox');
         if (checkbox) {
           e.preventDefault();
@@ -690,63 +712,11 @@ export class CmEditor {
     dom.addEventListener(
       'click',
       (e) => {
-      const chip = e.target.closest && e.target.closest('[data-wikilink-target]');
-      if (chip) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.callbacks.onOpenWikilink?.(chip.dataset.wikilinkTarget);
-        return;
-      }
-      const checkbox = e.target.closest && e.target.closest('.cm-task-checkbox');
-      if (checkbox) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      const link = e.target.closest && e.target.closest('a');
-      if (link && dom.contains(link)) {
-        if (e.metaKey || e.ctrlKey) {
+        const checkbox = e.target.closest && e.target.closest('.cm-task-checkbox');
+        if (checkbox) {
           e.preventDefault();
-          this.callbacks.onOpenExternal?.(link.getAttribute('href') || '');
+          e.stopPropagation();
         }
-        return;
-      }
-      if (e.button !== 0) return;
-      let pos;
-      try {
-        pos = this.view.posAtCoords({ x: e.clientX, y: e.clientY });
-      } catch (_) {
-        pos = null;
-      }
-      if (pos === null || pos === undefined) return;
-      const state = this.view.state;
-      const line = state.doc.lineAt(Math.max(0, Math.min(pos, state.doc.length)));
-      const rel = pos - line.from;
-      // Clicking on a wikilink (raw or decorated) opens it.
-      const wikiRe = /\[\[([^\[\]\n]+)\]\]/g;
-      let m;
-      while ((m = wikiRe.exec(line.text)) !== null) {
-        if (rel >= m.index && rel <= m.index + m[0].length) {
-          const inner = m[1];
-          const target = inner.split('|')[0].trim();
-          if (target) {
-            e.preventDefault();
-            this.callbacks.onOpenWikilink?.(target);
-            return;
-          }
-        }
-      }
-      // Cmd/Ctrl-click on markdown links.
-      if (e.metaKey || e.ctrlKey) {
-        const linkRe = /\[([^\]]*)\]\(([^)\s]+)\)/g;
-        while ((m = linkRe.exec(line.text)) !== null) {
-          if (rel >= m.index && rel <= m.index + m[0].length) {
-            e.preventDefault();
-            this.callbacks.onOpenLink?.(m[2]);
-            return;
-          }
-        }
-      }
       },
       true
     );

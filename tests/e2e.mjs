@@ -7,12 +7,59 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { installMock, DEFAULT_THEME } from './mock-tauri.js';
+import { installMock } from './mock-tauri.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, '..', 'dist');
+const themesDir = path.resolve(__dirname, '..', 'themes');
 const outDir = '/tmp/yttrium-e2e';
 fs.mkdirSync(outDir, { recursive: true });
+
+const BUILTIN_THEME_ORDER = [
+  'default',
+  'github-light',
+  'github-dark',
+  'catppuccin-mocha',
+  'catppuccin-latte',
+  'monokai',
+  'dracula',
+  'nord',
+  'gruvbox-dark',
+  'gruvbox-light',
+  'solarized-light',
+  'solarized-dark',
+  'one-dark',
+  'tokyo-night',
+];
+const BUILTIN_THEME_NAMES = {
+  default: 'Default (Yttrium)',
+  'github-light': 'GitHub Light',
+  'github-dark': 'GitHub Dark',
+  'catppuccin-mocha': 'Catppuccin Mocha',
+  'catppuccin-latte': 'Catppuccin Latte',
+  monokai: 'Monokai',
+  dracula: 'Dracula',
+  nord: 'Nord',
+  'gruvbox-dark': 'Gruvbox Dark',
+  'gruvbox-light': 'Gruvbox Light',
+  'solarized-light': 'Solarized Light',
+  'solarized-dark': 'Solarized Dark',
+  'one-dark': 'One Dark',
+  'tokyo-night': 'Tokyo Night',
+};
+
+function loadThemeFixtures() {
+  return BUILTIN_THEME_ORDER.map((id) => {
+    const css = fs.readFileSync(path.join(themesDir, `${id}.css`), 'utf8');
+    return {
+      id,
+      name: BUILTIN_THEME_NAMES[id] || id,
+      css,
+      builtin: true,
+      defaultCss: css,
+    };
+  });
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -122,10 +169,11 @@ const fixture = {
     vim_mode: true,
     show_toolbar: true,
     theme: 'default',
+    zoom: 1,
     graph_folders: [],
     sidebar_width: null,
   },
-  theme: DEFAULT_THEME,
+  themes: loadThemeFixtures(),
 };
 
 let activeBrowser = null;
@@ -211,6 +259,32 @@ async function main() {
   check('Toolbar toggle shows the toolbar again', await page.$eval('#toolbar', (el) => !el.hidden));
   check('Toolbar toggle shows ON again', (await page.textContent('#toolbar-toggle-state')) === 'ON');
 
+  // Interface zoom (Cmd + / Cmd - / Cmd 0 on macOS)
+  check('Interface zoom starts at 100%', (await page.evaluate(() => document.body.style.zoom || '1')) === '1');
+  await page.keyboard.press('Meta+=');
+  await page.waitForFunction(() => document.body.style.zoom === '1.1');
+  check('Cmd + zooms interface in to 110%', (await page.evaluate(() => document.body.style.zoom)) === '1.1');
+  await page.keyboard.press('Meta+-');
+  await page.keyboard.press('Meta+-');
+  await page.waitForFunction(() => document.body.style.zoom === '0.9');
+  check('Cmd - zooms interface out to 90%', (await page.evaluate(() => document.body.style.zoom)) === '0.9');
+  await page.waitForTimeout(450);
+  check('Zoom level persisted in settings', (await page.evaluate(() => window.__mock.settings.zoom)) === 0.9);
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  const modalFitsZoomed = await page.evaluate(() => {
+    const r = document.querySelector('.modal').getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
+  });
+  check('Theme modal fits viewport while zoomed', modalFitsZoomed);
+  await page.click('#modal-cancel');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  await page.keyboard.press('Meta+0');
+  await page.waitForFunction(() => document.body.style.zoom === '1');
+  check('Cmd + 0 resets zoom to 100%', (await page.evaluate(() => document.body.style.zoom)) === '1');
+  await page.waitForTimeout(450);
+  check('Zoom reset persisted in settings', (await page.evaluate(() => window.__mock.settings.zoom)) === 1);
+
   // Toggle task checkbox
   await page.click('.cm-task-checkbox');
   await page.waitForTimeout(100);
@@ -222,28 +296,64 @@ async function main() {
   check('Clicking task checkbox again unchecks it', contentAfterTask2.includes('- [ ] task one'));
 
   // ------------------------------------------------------------------
-  // Wikilink navigation
+  // Wikilink navigation: only Cmd/Ctrl + click on the link text opens it
   // ------------------------------------------------------------------
+  // Cmd-clicking elsewhere on the line (not on the link text) must not open.
+  await page.locator('.cm-line', { hasText: 'Link to' }).click({ modifiers: ['Meta'], position: { x: 10, y: 10 } });
+  await page.waitForTimeout(120);
+  check('Cmd-click outside link text on the same line does not open link', (await page.$$('.tab')).length === 1);
+  check('Clicked line reveals raw wikilink for editing', (await page.textContent('.cm-content')).includes('[[sub/other.md|Other note]]'));
+  // Plain click on the raw wikilink text must not open either.
+  await page.click('.cm-wikilink', { noWaitAfter: true });
+  await page.waitForTimeout(120);
+  check('Plain click on wikilink text does not open note', (await page.$$('.tab')).length === 1);
+
+  // Move the caret away so the line renders again as a chip, then plain-click it.
+  await page.keyboard.press('g');
+  await page.keyboard.press('g');
+  await page.waitForSelector('.cm-wikilink-chip[data-wikilink-target="sub/other.md"]');
   await page.click('.cm-wikilink-chip[data-wikilink-target="sub/other.md"]');
+  await page.waitForTimeout(120);
+  check('Plain click on wikilink chip does not open note', (await page.$$('.tab')).length === 1);
+  check('Wikilink chip plain click reveals raw Markdown for editing', (await page.textContent('.cm-content')).includes('[[sub/other.md|Other note]]'));
+
+  await page.keyboard.press('g');
+  await page.keyboard.press('g');
+  await page.waitForSelector('.cm-wikilink-chip[data-wikilink-target="sub/other.md"]');
+  await page.click('.cm-wikilink-chip[data-wikilink-target="sub/other.md"]', { modifiers: ['Meta'] });
   await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
-  check('Clicking wikilink chip opens it in a new tab', (await page.textContent('.tab.active .tab-title')) === 'other');
+  check('Cmd-clicking wikilink chip opens it in a new tab', (await page.textContent('.tab.active .tab-title')) === 'other');
   check('Second tab shows target note content', (await page.textContent('.cm-content')).includes('Other note'));
   await page.waitForSelector('.cm-image-widget img');
   check('Markdown image rendered as widget on inactive line', (await page.$eval('.cm-image-widget img', (img) => img.src.startsWith('data:image/svg') || img.src.includes('svg'))) === true);
   check('Normal markdown link rendered with link mark', (await page.$$('.cm-link')).length > 0);
   check('Autolink text stays visible on inactive line', (await page.textContent('.cm-content')).includes('auto.example'));
   await page.evaluate(() => { window.__mock.calls.length = 0; });
-  await page.locator('.cm-line', { hasText: 'external' }).click({ modifiers: ['Meta'] });
+  await page.locator('.cm-link', { hasText: 'external' }).click();
+  await page.waitForTimeout(120);
+  let urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
+  check('Plain click on markdown link does not open URL', urlCalls.length === 0, JSON.stringify(urlCalls));
+  await page.locator('.cm-link', { hasText: 'external' }).click({ modifiers: ['Meta'] });
   await page.waitForTimeout(150);
-  const urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
-  check('Cmd-click on markdown link opens external URL', urlCalls.some((c) => c.args.url === 'https://example.com'), JSON.stringify(urlCalls));
+  urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
+  check('Cmd-click on markdown link text opens external URL', urlCalls.some((c) => c.args.url === 'https://example.com'), JSON.stringify(urlCalls));
+  // Cmd-clicking at the end of the link line (outside link text) must not open.
+  await page.evaluate(() => { window.__mock.calls.length = 0; });
+  const extLine = page.locator('.cm-line', { hasText: 'external' }).first();
+  const extBox = await extLine.boundingBox();
+  if (extBox) {
+    await page.mouse.click(extBox.x + extBox.width - 8, extBox.y + extBox.height / 2, { modifiers: ['Meta'] });
+  }
+  await page.waitForTimeout(120);
+  urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
+  check('Cmd-click at end of line outside link does not open URL', urlCalls.length === 0, JSON.stringify(urlCalls));
   await page.screenshot({ path: `${outDir}/02-other-note.png` });
 
   // Switch back to index tab and click missing wikilink
   await page.click('.tab:nth-child(1)');
   await page.waitForFunction(() => document.querySelector('.tab.active .tab-title')?.textContent === 'index');
   await page.waitForSelector('.cm-wikilink-chip[data-wikilink-target="missing.md"]');
-  await page.click('.cm-wikilink-chip[data-wikilink-target="missing.md"]');
+  await page.click('.cm-wikilink-chip[data-wikilink-target="missing.md"]', { modifiers: ['Meta'] });
   await page.waitForSelector('#modal-overlay:not([hidden])');
   check('Missing wikilink offers to create note', (await page.textContent('#modal-title')).includes('Note not found'));
   await page.click('#modal-confirm');
@@ -353,8 +463,11 @@ async function main() {
   check('Wikilink toolbar inserts [[index.md]]', doc.includes('[[index.md]]'), JSON.stringify(doc));
   await page.waitForSelector('.cm-wikilink');
   await page.click('.cm-wikilink');
+  await page.waitForTimeout(100);
+  check('Plain click on raw wikilink does not open target', (await page.textContent('.tab.active .tab-title')) !== 'index');
+  await page.click('.cm-wikilink', { modifiers: ['Meta'] });
   await page.waitForFunction(() => document.querySelector('.tab.active .tab-title')?.textContent === 'index');
-  check('Clicking raw wikilink on active line opens target', true);
+  check('Cmd-clicking raw wikilink on active line opens target', true);
   await page.screenshot({ path: `${outDir}/03-toolbar-note.png` });
 
   // switch back
@@ -511,13 +624,13 @@ async function main() {
   // Click PDF wikilink from index tab
   await page.click('.tab:has-text("index")');
   await page.waitForTimeout(150);
-  await page.click('.cm-wikilink-chip[data-wikilink-target="sub/paper.pdf"]');
+  await page.click('.cm-wikilink-chip[data-wikilink-target="sub/paper.pdf"]', { modifiers: ['Meta'] });
   await page.waitForFunction(() => document.getElementById('pdf-view') && !document.getElementById('pdf-view').hidden);
   await page.waitForSelector('.pdf-canvas-wrap');
   check('Clicking PDF wikilink opens the PDF tab', (await page.textContent('.pdf-toolbar .pdf-name')) === 'sub/paper.pdf');
 
   // ------------------------------------------------------------------
-  // Theme selection: built-in themes (separate CSS files) & custom CSS
+  // Themes: every theme is its own CSS file; multiple custom themes
   // ------------------------------------------------------------------
   const cssVar = (name) =>
     page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
@@ -525,79 +638,222 @@ async function main() {
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
   check('Theme modal defaults to Default theme', (await page.inputValue('#theme-select')) === 'default');
-  check('Preset theme CSS is read-only in the editor', await page.$eval('.theme-textarea', (el) => el.readOnly));
-  const defaultThemeText = await page.inputValue('.theme-textarea');
-  check('Theme modal shows current theme CSS', defaultThemeText.includes('--accent: #c2410c;'));
-  // Select GitHub Dark (preview applies immediately)
+  check('Theme CSS editor is editable for built-in themes too', await page.$eval('.theme-textarea', (el) => !el.readOnly));
+  check('Theme modal shows current theme CSS', (await page.inputValue('.theme-textarea')).includes('--accent: #c2410c;'));
+  check('Theme modal shows themes folder path', (await page.textContent('.theme-path')).includes('/mock/config/themes'));
+  check(
+    'Theme dropdown groups built-in themes',
+    await page.$$eval('#theme-select optgroup[label="Built-in themes"] option', (els) =>
+      els.length >= 14 && els.some((e) => e.value === 'github-dark') && els.some((e) => e.value === 'tokyo-night')
+    )
+  );
+  check(
+    'Built-in themes show Reset button and hide Delete',
+    await page.evaluate(
+      () => !document.getElementById('theme-reset-btn').hidden && document.getElementById('theme-delete-btn').hidden
+    )
+  );
+
+  // Preview GitHub Dark, edit live, cancel restores previous theme without saving.
   await page.selectOption('#theme-select', 'github-dark');
-  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#2f81f7');
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#2f81f7'
+  );
   check('Selecting GitHub Dark previews its CSS file', (await cssVar('--bg')) === '#0d1117');
-  check('GitHub Dark CSS shown read-only', await page.$eval('.theme-textarea', (el) => el.readOnly && el.value.includes('#0d1117')));
+  check(
+    'GitHub Dark CSS shown editable',
+    await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('#0d1117'))
+  );
   await page.screenshot({ path: `${outDir}/07-theme-modal.png` });
+  const editedBuiltin = (await page.inputValue('.theme-textarea')).replace('--accent: #2f81f7;', '--accent: #123456;');
+  await page.fill('.theme-textarea', editedBuiltin);
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#123456'
+  );
+  check('Editing theme CSS previews live', (await cssVar('--accent')) === '#123456');
+  check('Unsaved theme hint shown', (await page.textContent('#theme-mode-hint')).includes('Unsaved'));
+  await page.click('#modal-cancel');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  check('Cancelling preview restores previous theme', (await cssVar('--accent')) === '#c2410c');
+  check(
+    'Cancelling did not modify theme file',
+    await page.evaluate(() => window.__mock.themes.find((t) => t.id === 'github-dark').css.includes('--accent: #2f81f7;'))
+  );
+
+  // Save GitHub Dark as active (writes its file through backend).
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.selectOption('#theme-select', 'github-dark');
   await page.click('#modal-confirm');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  check('Saved preset theme applies immediately', (await cssVar('--accent')) === '#2f81f7');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  check('Saved built-in theme applies immediately', (await cssVar('--accent')) === '#2f81f7');
   await page.waitForTimeout(450);
   check('Theme selection persisted in settings', (await page.evaluate(() => window.__mock.settings.theme)) === 'github-dark');
 
-  // Preview another theme and cancel -> original restored
+  // Create first custom theme from GitHub Dark.
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
-  check('Theme modal reopens with active preset selected', (await page.inputValue('#theme-select')) === 'github-dark');
-  await page.selectOption('#theme-select', 'monokai');
-  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#fd971f');
-  await page.click('#modal-cancel');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  check('Cancelling theme preview restores previous theme', (await cssVar('--accent')) === '#2f81f7');
-
-  // Copy GitHub Dark to Custom CSS and edit it
-  await page.click('#theme-btn');
-  await page.waitForSelector('#modal-overlay:not([hidden])');
-  await page.click('#theme-copy-custom');
-  await page.waitForFunction(() => document.getElementById('theme-select').value === 'custom');
-  check('Copy to Custom CSS makes the textarea editable', await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('--accent: #2f81f7;')));
-  const editedCustom = (await page.inputValue('.theme-textarea')).replace('--accent: #2f81f7;', '--accent: #ff00aa;');
-  await page.fill('.theme-textarea', editedCustom);
-  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff00aa');
-  check('Custom CSS previews live while typing', (await cssVar('--accent')) === '#ff00aa');
-  check('Confirm button switches to Save Custom CSS', (await page.textContent('#modal-confirm')) === 'Save Custom CSS');
+  await page.click('#theme-new-btn');
+  await page.waitForSelector('#theme-new-row:not([hidden])');
+  await page.fill('#theme-new-name', 'Ocean Blue');
+  await page.click('#theme-new-create');
+  await page.waitForFunction(() => document.getElementById('theme-select').value === 'ocean-blue');
+  check(
+    'New Theme creates a separate custom CSS file',
+    await page.evaluate(() => {
+      const t = window.__mock.themes.find((x) => x.id === 'ocean-blue');
+      return (
+        !!t &&
+        !t.builtin &&
+        t.name === 'Ocean Blue' &&
+        t.css.startsWith('/* Name: Ocean Blue */') &&
+        t.css.includes('#0d1117')
+      );
+    })
+  );
+  check(
+    'Custom theme has its own editable CSS',
+    await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('/* Name: Ocean Blue */'))
+  );
+  check(
+    'Custom theme shows Delete button and hides Reset',
+    await page.evaluate(
+      () => !document.getElementById('theme-delete-btn').hidden && document.getElementById('theme-reset-btn').hidden
+    )
+  );
+  const oceanCss = (await page.inputValue('.theme-textarea')).replace('--accent: #2f81f7;', '--accent: #ff00aa;');
+  await page.fill('.theme-textarea', oceanCss);
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff00aa'
+  );
   await page.click('#modal-confirm');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  check('Custom theme saved through backend', (await page.evaluate(() => window.__mock.theme)).includes('--accent: #ff00aa;'));
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  check(
+    'Custom theme saved to its own CSS file',
+    await page.evaluate(() => window.__mock.themes.find((t) => t.id === 'ocean-blue').css.includes('--accent: #ff00aa;'))
+  );
   await page.waitForTimeout(450);
-  check('Custom theme selection persisted', (await page.evaluate(() => window.__mock.settings.theme)) === 'custom');
+  check('Custom theme selection persisted', (await page.evaluate(() => window.__mock.settings.theme)) === 'ocean-blue');
   check('Custom theme remains applied', (await cssVar('--accent')) === '#ff00aa');
 
-  // Reset Custom CSS in modal, cancel -> custom remains applied
+  // Create a second custom theme from Monokai.
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
-  check('Theme modal reopens on Custom CSS', (await page.inputValue('#theme-select')) === 'custom');
-  check('Custom CSS is editable on reopen', await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('--accent: #ff00aa;')));
-  await page.click('#theme-reset-custom');
-  await page.waitForFunction(() => document.querySelector('.theme-textarea')?.value.includes('--accent: #c2410c;'));
-  check('Reset Custom CSS loads Default theme CSS', (await page.inputValue('.theme-textarea')).includes('--accent: #c2410c;'));
-  await page.click('#modal-cancel');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  check('Cancelling reset keeps saved custom theme', (await cssVar('--accent')) === '#ff00aa');
-
-  // Reset Custom CSS and save
-  await page.click('#theme-btn');
-  await page.waitForSelector('#modal-overlay:not([hidden])');
-  await page.click('#theme-reset-custom');
-  await page.waitForFunction(() => document.querySelector('.theme-textarea')?.value.includes('--accent: #c2410c;'));
+  await page.selectOption('#theme-select', 'monokai');
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#fd971f'
+  );
+  check(
+    'Custom themes are grouped in the dropdown',
+    await page.$$eval('#theme-select optgroup[label="Custom themes"] option', (els) =>
+      els.some((e) => e.value === 'ocean-blue')
+    )
+  );
+  await page.click('#theme-new-btn');
+  await page.fill('#theme-new-name', 'Sunset');
+  await page.click('#theme-new-create');
+  await page.waitForFunction(() => document.getElementById('theme-select').value === 'sunset');
+  check(
+    'Second custom theme gets its own file',
+    await page.evaluate(() => {
+      const t = window.__mock.themes.find((x) => x.id === 'sunset');
+      return !!t && t.name === 'Sunset' && t.css.includes('#fd971f');
+    })
+  );
   await page.click('#modal-confirm');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  check('Saved custom reset matches Default CSS', (await page.evaluate(() => window.__mock.theme)).includes('--accent: #c2410c;'));
-  check('Saved custom reset applies immediately', (await cssVar('--accent')) === '#c2410c');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  await page.waitForTimeout(450);
+  check(
+    'Two custom themes coexist as separate files',
+    await page.evaluate(
+      () =>
+        window.__mock.themes
+          .filter((t) => !t.builtin)
+          .map((t) => t.id)
+          .sort()
+          .join(',') === 'ocean-blue,sunset'
+    )
+  );
+  check(
+    'Second custom theme active',
+    (await cssVar('--accent')) === '#fd971f' &&
+      (await page.evaluate(() => window.__mock.settings.theme)) === 'sunset'
+  );
 
-  // Switch back to a built-in preset
+  // External CSS file edits are picked up when the window regains focus.
+  await page.evaluate(() => {
+    const t = window.__mock.themes.find((x) => x.id === 'sunset');
+    t.css = t.css.replace('--accent: #fd971f;', '--accent: #00cc88;');
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#00cc88'
+  );
+  check('External theme file edit reloads on focus', (await cssVar('--accent')) === '#00cc88');
+
+  // Delete the active custom theme (two-step confirmation).
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  check('Theme modal reopens on active custom theme', (await page.inputValue('#theme-select')) === 'sunset');
+  await page.click('#theme-delete-btn');
+  check('Delete requires a confirmation click', (await page.textContent('#theme-delete-btn')).includes('Click again'));
+  await page.click('#theme-delete-btn');
+  await page.waitForFunction(() => document.getElementById('theme-select').value === 'default');
+  check(
+    'Deleted custom theme file removed while others remain',
+    await page.evaluate(
+      () =>
+        !window.__mock.themes.some((t) => t.id === 'sunset') &&
+        window.__mock.themes.some((t) => t.id === 'ocean-blue')
+    )
+  );
+  await page.click('#modal-cancel');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  await page.waitForTimeout(450);
+  check(
+    'Deleting active custom theme falls back to Default',
+    (await cssVar('--accent')) === '#c2410c' &&
+      (await page.evaluate(() => window.__mock.settings.theme)) === 'default'
+  );
+
+  // Reset a modified built-in theme to its bundled default CSS.
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.selectOption('#theme-select', 'github-dark');
+  const brokenCss = (await page.inputValue('.theme-textarea')).replace('--accent: #2f81f7;', '--accent: #010203;');
+  await page.fill('.theme-textarea', brokenCss);
+  await page.click('#modal-confirm');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  check(
+    'Modified built-in theme saved to its file',
+    await page.evaluate(() => window.__mock.themes.find((t) => t.id === 'github-dark').css.includes('--accent: #010203;'))
+  );
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.click('#theme-reset-btn');
+  await page.waitForFunction(() => document.querySelector('.theme-textarea')?.value.includes('--accent: #2f81f7;'));
+  check(
+    'Reset to Built-in Default loads original CSS',
+    !(await page.inputValue('.theme-textarea')).includes('--accent: #010203;')
+  );
+  await page.click('#modal-confirm');
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
+  check(
+    'Reset built-in theme saved to file',
+    await page.evaluate(() => window.__mock.themes.find((t) => t.id === 'github-dark').css.includes('--accent: #2f81f7;'))
+  );
+  check('Reset built-in theme applies', (await cssVar('--accent')) === '#2f81f7');
+
+  // Switch back to Default.
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
   await page.selectOption('#theme-select', 'default');
+  await page.waitForFunction(() => document.getElementById('theme-select').value === 'default');
   await page.click('#modal-confirm');
-  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  await page.waitForSelector('#modal-overlay', { state: 'hidden' });
   await page.waitForTimeout(450);
   check('Switching back to Default persists preset', (await page.evaluate(() => window.__mock.settings.theme)) === 'default');
+  check('Default theme applied at end', (await cssVar('--accent')) === '#c2410c');
 
   // ------------------------------------------------------------------
   // Toggle vim back on and check persistence
@@ -632,10 +888,11 @@ async function main() {
       vim_mode: true,
       show_toolbar: true,
       theme: 'default',
+      zoom: 1,
       graph_folders: [],
       sidebar_width: null,
     },
-    theme: DEFAULT_THEME,
+    themes: loadThemeFixtures(),
   };
   await installMock(page2, fixture2);
   await page2.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
@@ -656,6 +913,97 @@ async function main() {
   check('Markdown note opens after folder picker', (await page2.textContent('.cm-content')).includes('Welcome note'));
   check('No uncaught page errors (welcome flow)', page2Errors.length === 0, page2Errors.join('\n'));
   await context2.close();
+
+  // ------------------------------------------------------------------
+  // Linux platform: Ctrl-based shortcuts, tooltips and Ctrl+click links
+  // ------------------------------------------------------------------
+  const context3 = await browser.newContext({ viewport: { width: 1280, height: 840 }, deviceScaleFactor: 2 });
+  const page3 = await context3.newPage();
+  const page3Errors = [];
+  page3.on('pageerror', (e) => page3Errors.push(String(e)));
+  await page3.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'Linux x86_64' });
+    Object.defineProperty(navigator, 'userAgent', {
+      get: () => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+    });
+  });
+  const fixture3 = {
+    vaultPath: '/mock/linux-vault',
+    files: {
+      'home.md': '# Linux home\n\nGo to [[notes.md|Linux note]].\n',
+      'notes.md': '# Linux note\n\nHello from Linux.\n',
+    },
+    dirs: [],
+    settings: {
+      last_vault: '/mock/linux-vault',
+      vim_mode: true,
+      show_toolbar: true,
+      theme: 'default',
+      zoom: 1,
+      graph_folders: [],
+      sidebar_width: null,
+    },
+    themes: loadThemeFixtures(),
+  };
+  await installMock(page3, fixture3);
+  await page3.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
+  await page3.waitForSelector('.tree-row.file[data-path="home.md"]');
+  check('Linux tooltips use Ctrl instead of Cmd', (await page3.getAttribute('#open-folder-btn', 'title')).includes('Ctrl+O'));
+  check('Linux new-note tooltip uses Ctrl+N', (await page3.getAttribute('#new-note-btn', 'title')) === 'New note (Ctrl+N)');
+  await page3.click('.tree-row.file[data-path="home.md"]');
+  await page3.waitForSelector('.tab.active');
+  check('Linux close-tab tooltip uses Ctrl+W', (await page3.getAttribute('.tab.active .tab-close', 'title')) === 'Close tab (Ctrl+W)');
+  check('Linux toolbar tooltips use Ctrl', (await page3.getAttribute('.fmt-btn[data-cmd="bold"]', 'title')).includes('Ctrl+B'));
+  await page3.waitForSelector('.cm-wikilink-chip[data-wikilink-target="notes.md"]');
+  const chipTitle = await page3.getAttribute('.cm-wikilink-chip[data-wikilink-target="notes.md"]', 'title');
+  check('Linux wikilink chip tooltip mentions Ctrl-click', chipTitle.includes('Ctrl-click') && !chipTitle.includes('⌘'), chipTitle);
+
+  // Ctrl + / Ctrl - / Ctrl 0 zoom on Linux; Meta shortcuts are not used.
+  await page3.keyboard.press('Control+=');
+  await page3.waitForFunction(() => document.body.style.zoom === '1.1');
+  check('Linux Ctrl + zooms interface in', (await page3.evaluate(() => document.body.style.zoom)) === '1.1');
+  await page3.keyboard.press('Meta+=');
+  await page3.waitForTimeout(100);
+  check('Meta + does not zoom on Linux', (await page3.evaluate(() => document.body.style.zoom)) === '1.1');
+  await page3.keyboard.press('Control+-');
+  await page3.waitForFunction(() => document.body.style.zoom === '1');
+  check('Linux Ctrl - zooms interface out', (await page3.evaluate(() => document.body.style.zoom)) === '1');
+  await page3.keyboard.press('Control+=');
+  await page3.keyboard.press('Control+0');
+  await page3.waitForFunction(() => document.body.style.zoom === '1');
+  check('Linux Ctrl 0 resets zoom', (await page3.evaluate(() => document.body.style.zoom)) === '1');
+
+  // Links: plain click and Meta+click do nothing on Linux; Ctrl+click opens.
+  await page3.click('.cm-wikilink-chip[data-wikilink-target="notes.md"]');
+  await page3.waitForTimeout(120);
+  check('Linux plain click on wikilink does not open it', (await page3.$$('.tab')).length === 1);
+  await page3.keyboard.press('g');
+  await page3.keyboard.press('g');
+  await page3.waitForSelector('.cm-wikilink-chip[data-wikilink-target="notes.md"]');
+  await page3.click('.cm-wikilink-chip[data-wikilink-target="notes.md"]', { modifiers: ['Meta'] });
+  await page3.waitForTimeout(120);
+  check('Linux Meta+click on wikilink does not open it', (await page3.$$('.tab')).length === 1);
+  await page3.keyboard.press('g');
+  await page3.keyboard.press('g');
+  await page3.waitForSelector('.cm-wikilink-chip[data-wikilink-target="notes.md"]');
+  await page3.click('.cm-wikilink-chip[data-wikilink-target="notes.md"]', { modifiers: ['Control'] });
+  await page3.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
+  check('Linux Ctrl+click on wikilink opens it in a new tab', (await page3.textContent('.tab.active .tab-title')) === 'notes');
+  // Dispatch the key event directly because headless Chromium intercepts the
+  // browser-level Ctrl+W accelerator before page keydown handlers.
+  await page3.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  await page3.waitForTimeout(100);
+  check('Linux Meta+W does not close the tab', (await page3.$$('.tab')).length === 2);
+  await page3.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  await page3.waitForFunction(() => document.querySelectorAll('.tab').length === 1);
+  check('Linux Ctrl+W closes active tab', (await page3.textContent('.tab.active .tab-title')) === 'home');
+  check('No uncaught page errors (Linux flow)', page3Errors.length === 0, page3Errors.join('\n'));
+  await page3.screenshot({ path: `${outDir}/10-linux-mode.png` });
+  await context3.close();
 
   console.log(`\nAll ${results.length} checks passed. Screenshots in ${outDir}`);
   await browser.close();

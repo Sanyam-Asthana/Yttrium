@@ -1,7 +1,5 @@
 # Yttrium
 
-⚠️ This is a project I engineered using AI, with the primary specification written solely by me. DeepSeek V4.1 Flash 1214 was primarily used, along with OpenCode as the harness.
-
 **Yttrium** is a tiny, fast markdown knowledge system for your desktop. Open any folder of markdown files and write with a live-preview WYSIWYG editor, link notes with `[[wikilinks]]`, explore a knowledge graph, and optionally turn on vim keybindings — all in an app that is only a few megabytes (~4MB).
 
 I created Yttrium because I could find no existing program solving these problems:
@@ -94,11 +92,15 @@ chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
 
 Linux notes:
 
+- Default keybindings follow Linux conventions: **Ctrl** is used everywhere
+  instead of `⌘` (`Ctrl+O`, `Ctrl+N`, `Ctrl+S`, `Ctrl+W`, `Ctrl+B`, `Ctrl+I`,
+  `Ctrl+E`, `Ctrl+K`, `Ctrl++`/`Ctrl+-`/`Ctrl+0` for zoom), and tooltips/hints
+  show `Ctrl` instead of `⌘`. Links open with **Ctrl+click** (Meta/`⌘` does
+  not apply on Linux).
 - Yttrium uses `xdg-open` to open external links and non-markdown files with
   your default application.
-- Use `Ctrl` instead of `⌘` for all shortcuts listed below.
-- On Wayland and X11 the UI runs in WebKitGTK; the theme CSS file is at
-  `~/.config/com.yttrium.app/theme.css`.
+- On Wayland and X11 the UI runs in WebKitGTK; every theme is a separate `.css`
+  file under `~/.config/com.yttrium.app/themes/` (see [Themes](#themes)).
 - If your distribution ships an older WebKitGTK, install `webkit2gtk-4.1` (not
   the 4.0 series); Tauri 2 requires the 4.1 API.
 
@@ -106,11 +108,12 @@ Linux notes:
 
 1. Launch Yttrium and click **Open a folder** (or press `⌘O`). Pick any folder containing markdown files; subfolders are supported.
 2. Open a note from the **Files** panel, or create one with **+ Note** / `⌘N`. Notes autosave as you type.
-3. To link to another note or file, type `[[filename.md]]` (for example `[[subfolder/filename.pdf]]`). Click the rendered link to open it in a new tab.
+3. To link to another note or file, type `[[filename.md]]` (for example `[[subfolder/filename.pdf]]`). **⌘-click** (Cmd-click on macOS, Ctrl-click on Linux/Windows) the link text to open it in a new tab; a plain click just lets you edit.
 4. Open the **Graph** tab in the sidebar to see a draggable knowledge graph of your notes and links.
 5. Use the **Toolbar** button in the sidebar footer to show or hide the markdown formatting toolbar.
-6. Click **Theme** to pick a built-in theme (GitHub Light/Dark, Catppuccin, Monokai, Dracula, Nord, Gruvbox, Solarized, One Dark, Tokyo Night…), or switch to **Custom CSS** to write your own.
-7. Toggle **Vim** in the sidebar footer if you want modal vim keybindings.
+6. Click **Theme** to pick a built-in theme (GitHub Light/Dark, Catppuccin, Monokai, Dracula, Nord, Gruvbox, Solarized, One Dark, Tokyo Night…), or create as many custom themes as you like — each one is its own `.css` file.
+7. Zoom the interface with `⌘+` / `⌘-` (Ctrl + / Ctrl - on Linux) and reset with `⌘0` / `Ctrl+0`.
+8. Toggle **Vim** in the sidebar footer if you want modal vim keybindings.
 
 The last folder you opened is remembered and reopened the next time you launch the app.
 
@@ -131,7 +134,8 @@ The last folder you opened is remembered and reopened the next time you launch t
 - `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, zoom, fit-width and an “Open externally” button.
 - `[[filename.md|Custom label]]` — show custom text for a link.
 - Links try the vault root first, then the current note's folder, then a unique filename anywhere in the vault. `[[filename.md]]` therefore works from subfolders too.
-- Clicking a missing `.md` link asks whether to create the note.
+- **Opening links:** `⌘`-click (Cmd on macOS) or `Ctrl`-click (Linux/Windows) **only on the link text** opens the target in a new tab. A plain click — even on a link — just moves the cursor so you can edit; clicking elsewhere on a line that contains a link never opens it.
+- Cmd/Ctrl-clicking a missing `.md` link asks whether to create the note.
 - Other non-markdown files (images, etc.) open with your default system app (`open` on macOS, `xdg-open` on Linux).
 - Images embedded in notes with `![alt](path)` render inline.
 
@@ -151,44 +155,56 @@ The last folder you opened is remembered and reopened the next time you launch t
 
 ### Themes
 
-Click **Theme** in the sidebar to open the theme picker.
+Every theme — built-in or custom — is stored as its **own `.css` file** in your
+themes folder:
 
-**Built-in themes** ship as individual CSS files in the `themes/` folder of the
-repository (and are bundled with the app):
+- macOS: `~/Library/Application Support/com.yttrium.app/themes/`
+- Linux: `~/.config/com.yttrium.app/themes/`
+- Windows: `%APPDATA%\com.yttrium.app\themes\`
 
-| Theme | CSS file |
+On first launch the pre-installed themes are written there as individual files
+(`default.css`, `github-dark.css`, `monokai.css`, …) so you can inspect or edit
+them with any editor. The full theme picker lives under **Theme** in the sidebar.
+
+**Built-in themes:**
+
+| Theme | File in `themes/` |
 | --- | --- |
-| Default (Yttrium) | `themes/default.css` |
-| GitHub Light | `themes/github-light.css` |
-| GitHub Dark | `themes/github-dark.css` |
-| Catppuccin Mocha | `themes/catppuccin-mocha.css` |
-| Catppuccin Latte | `themes/catppuccin-latte.css` |
-| Monokai | `themes/monokai.css` |
-| Dracula | `themes/dracula.css` |
-| Nord | `themes/nord.css` |
-| Gruvbox Dark | `themes/gruvbox-dark.css` |
-| Gruvbox Light | `themes/gruvbox-light.css` |
-| Solarized Light | `themes/solarized-light.css` |
-| Solarized Dark | `themes/solarized-dark.css` |
-| One Dark | `themes/one-dark.css` |
-| Tokyo Night | `themes/tokyo-night.css` |
+| Default (Yttrium) | `default.css` |
+| GitHub Light | `github-light.css` |
+| GitHub Dark | `github-dark.css` |
+| Catppuccin Mocha | `catppuccin-mocha.css` |
+| Catppuccin Latte | `catppuccin-latte.css` |
+| Monokai | `monokai.css` |
+| Dracula | `dracula.css` |
+| Nord | `nord.css` |
+| Gruvbox Dark | `gruvbox-dark.css` |
+| Gruvbox Light | `gruvbox-light.css` |
+| Solarized Light | `solarized-light.css` |
+| Solarized Dark | `solarized-dark.css` |
+| One Dark | `one-dark.css` |
+| Tokyo Night | `tokyo-night.css` |
 
-Pick one in the **Theme** dropdown: it previews immediately and its CSS is shown
-read-only. Press **Use Theme** to keep it, or **Close**/`Esc` to restore the
-previous theme.
+Pick a theme in the **Theme** dropdown to preview it immediately. The CSS editor
+shows that theme's file and you can edit it directly; press **Save Theme** to
+write changes back to its `.css` file and make it active, or **Close**/`Esc` to
+discard the preview. Built-in themes can be modified too — **Reset to Built-in
+Default** reloads the original CSS for the selected built-in theme (press Save
+Theme to write it).
 
-**Your own theme:** choose **Custom CSS** in the dropdown (or click **Copy to
-Custom CSS** while viewing any built-in theme), edit the CSS variables in the
-editor, and press **Save Custom CSS**. Live preview updates as you type, and
-**Reset Custom CSS** loads the Default theme CSS into the custom slot so you can
-start from a clean base. Your custom CSS is stored in its own file:
+**Multiple custom themes:** click **New Theme…**, enter a name (for example
+*Ocean Blue*), and **Create from current CSS** duplicates the currently shown CSS
+into a new file such as `ocean-blue.css` (with a `/* Name: Ocean Blue */`
+header). Edit it, press **Save Theme**, and repeat to create as many custom
+themes as you like. Custom themes appear under **Custom themes** in the dropdown
+and can be selected, edited, or deleted (**Delete Theme** asks for a second
+click to confirm). Creating a custom theme from an existing one is the easiest
+way to start — or click **New Theme…** while viewing Default for a clean base.
 
-- macOS: `~/Library/Application Support/com.yttrium.app/theme.css`
-- Linux: `~/.config/com.yttrium.app/theme.css`
-- Windows: `%APPDATA%\com.yttrium.app\theme.css`
-
-You can edit that file outside Yttrium too — changes are picked up when the
-window regains focus while the Custom CSS theme is active.
+You can also edit any file in `themes/` outside Yttrium; changes are picked up
+when the window regains focus (and the app reloads the theme list each time the
+Theme modal opens). If you previously used the old single `theme.css` custom
+file, a non-default copy is migrated to `themes/custom.css` automatically.
 
 Themes are simply CSS variables on `:root`:
 
@@ -216,26 +232,34 @@ Themes are simply CSS variables on `:root`:
 }
 ```
 
-Use any file in `themes/` (or the Default theme) as a starting point — every
-built-in theme defines the full set of colour variables, and typography/layout
-variables fall back to the defaults in the app.
+Use any file in your `themes/` folder (or the Default theme) as a starting point
+— every built-in theme defines the full set of colour variables, and
+typography/layout variables fall back to the defaults in the app.
 
 ## Keyboard shortcuts
 
+On macOS use `⌘`; on Linux and Windows use `Ctrl` everywhere.
+
 | Shortcut | Action |
 | --- | --- |
-| `⌘O` | Open a folder |
-| `⌘N` | New note |
-| `⌘S` | Save current note |
-| `⌘W` | Close current tab |
-| `⌘F` | Find in note |
-| `⌘B` / `⌘I` | Bold / italic |
-| `⌘E` | Inline code |
-| `⌘K` | Insert link |
-| `⌘`/`Ctrl` + click | Open a markdown or external link |
+| `⌘O` / `Ctrl+O` | Open a folder |
+| `⌘N` / `Ctrl+N` | New note |
+| `⌘S` / `Ctrl+S` | Save current note |
+| `⌘W` / `Ctrl+W` | Close current tab |
+| `⌘F` / `Ctrl+F` | Find in note |
+| `⌘+` / `Ctrl++` | Zoom interface in (10% steps, up to 200%) |
+| `⌘-` / `Ctrl+-` | Zoom interface out (down to 60%) |
+| `⌘0` / `Ctrl+0` | Reset interface zoom to 100% |
+| `⌘B` / `Ctrl+B` | Bold |
+| `⌘I` / `Ctrl+I` | Italic |
+| `⌘E` / `Ctrl+E` | Inline code |
+| `⌘K` / `Ctrl+K` | Insert link |
+| `⌘`-click / `Ctrl`-click on link text | Open a wikilink, markdown link or PDF link |
+| Plain click on link text | Edit (moves caret; does not open) |
 | Middle-click tab | Close tab |
 
-On Linux/Windows, use `Ctrl` instead of `⌘`.
+Tooltips and in-app hints show the correct modifier for your platform (`⌘` on
+macOS, `Ctrl+` on Linux).
 
 ## Tips
 
@@ -243,8 +267,11 @@ On Linux/Windows, use `Ctrl` instead of `⌘`.
 - The sidebar edge can be dragged to resize it; double-click the edge to reset.
 - **Refresh** (circular arrow in the explorer) reloads the folder tree. The tree also refreshes automatically when the window regains focus.
 - PDFs are rendered with a bundled PDF.js engine, so they do not need Preview, Evince or any external viewer.
-- The **Toolbar** toggle, **Vim** mode, active theme and sidebar width are all remembered between launches.
+- The **Toolbar** toggle, **Vim** mode, active theme, zoom level and sidebar width are all remembered between launches.
+- Theme files live under `<config dir>/themes/` — back them up or copy a `.css` file to another machine to share a theme.
 
 ## Building, testing and contributing
 
 Developer documentation — architecture, build commands, tests and internals — lives in [DOCS.md](DOCS.md).
+
+⚠️ This is a project I engineered using AI, with the primary specification written solely by me. DeepSeek V4.1 Flash 1214 was primarily used for the coding part, along with OpenCode as the harness.

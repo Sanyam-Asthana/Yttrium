@@ -6,6 +6,7 @@
 import { ViewPlugin, Decoration, WidgetType, EditorView } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { StateEffect } from '@codemirror/state';
+import { modClickTitle } from './platform.js';
 
 export const refreshPreviewEffect = StateEffect.define();
 
@@ -43,7 +44,9 @@ class WikiLinkWidget extends WidgetType {
     const span = document.createElement('span');
     span.className = `cm-wikilink-chip${this.exists ? '' : ' missing'}`;
     span.dataset.wikilinkTarget = this.target;
-    span.title = this.exists ? `Open ${this.target}` : `Not found: ${this.target}`;
+    span.title = this.exists
+      ? modClickTitle(`open ${this.target}`)
+      : `Not found: ${this.target}`;
     span.textContent = this.display;
     return span;
   }
@@ -271,7 +274,18 @@ function buildDecorations(view, callbacks) {
             return;
 
           case 'Autolink': {
-            decos.push(Decoration.mark({ class: 'cm-link' }).range(nFrom, nTo));
+            const full = doc.sliceString(nFrom, nTo);
+            const href =
+              full.startsWith('<') && full.endsWith('>') ? full.slice(1, -1) : full;
+            decos.push(
+              Decoration.mark({
+                class: 'cm-link',
+                attributes: {
+                  'data-href': href,
+                  title: modClickTitle('open link'),
+                },
+              }).range(nFrom, nTo)
+            );
             return;
           }
 
@@ -279,7 +293,24 @@ function buildDecorations(view, callbacks) {
             // Wikilinks are handled separately; skip links that are really [[...]].
             const full = doc.sliceString(nFrom, nTo);
             if (full.startsWith('[[') && full.endsWith(']]')) return false;
-            decos.push(Decoration.mark({ class: 'cm-link' }).range(nFrom, nTo));
+            const labelMatch = /^\[([^\]]*)\]/.exec(full);
+            const urlMatch = /\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/.exec(full);
+            const href = urlMatch ? urlMatch[1] : '';
+            if (labelMatch && labelMatch[1].length > 0) {
+              const labelFrom = nFrom + 1;
+              const labelTo = labelFrom + labelMatch[1].length;
+              // Only the visible link text opens the link (with Cmd/Ctrl),
+              // never the surrounding line.
+              decos.push(
+                Decoration.mark({
+                  class: 'cm-link',
+                  attributes: {
+                    'data-href': href,
+                    title: modClickTitle('open link'),
+                  },
+                }).range(labelFrom, labelTo)
+              );
+            }
             return;
           }
 
@@ -412,6 +443,10 @@ function buildDecorations(view, callbacks) {
       decos.push(
         Decoration.mark({
           class: `cm-wikilink${exists ? '' : ' cm-wikilink-missing'}`,
+          attributes: {
+            'data-wikilink-target': wl.target,
+            title: exists ? modClickTitle(`open ${wl.target}`) : `Not found: ${wl.target}`,
+          },
         }).range(wl.from, wl.to)
       );
     } else {

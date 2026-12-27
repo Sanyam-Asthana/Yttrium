@@ -7,9 +7,101 @@ use tauri::Manager;
 use walkdir::WalkDir;
 
 /// The default theme is kept as a standalone CSS file at `themes/default.css`
-/// so the files shipped to the frontend and the seed used by the backend never
+/// so the files shipped with the app and the seed used by the backend never
 /// drift apart.
 pub const DEFAULT_THEME_CSS: &str = include_str!("../../themes/default.css");
+
+pub struct BuiltinTheme {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub css: &'static str,
+}
+
+/// Pre-installed themes. Every entry is backed by its own CSS file under
+/// `themes/` in the repository; at runtime each one is written to its own
+/// `<id>.css` file in the user's app config `themes/` directory.
+pub const BUILTIN_THEMES: &[BuiltinTheme] = &[
+    BuiltinTheme {
+        id: "default",
+        name: "Default (Yttrium)",
+        css: DEFAULT_THEME_CSS,
+    },
+    BuiltinTheme {
+        id: "github-light",
+        name: "GitHub Light",
+        css: include_str!("../../themes/github-light.css"),
+    },
+    BuiltinTheme {
+        id: "github-dark",
+        name: "GitHub Dark",
+        css: include_str!("../../themes/github-dark.css"),
+    },
+    BuiltinTheme {
+        id: "catppuccin-mocha",
+        name: "Catppuccin Mocha",
+        css: include_str!("../../themes/catppuccin-mocha.css"),
+    },
+    BuiltinTheme {
+        id: "catppuccin-latte",
+        name: "Catppuccin Latte",
+        css: include_str!("../../themes/catppuccin-latte.css"),
+    },
+    BuiltinTheme {
+        id: "monokai",
+        name: "Monokai",
+        css: include_str!("../../themes/monokai.css"),
+    },
+    BuiltinTheme {
+        id: "dracula",
+        name: "Dracula",
+        css: include_str!("../../themes/dracula.css"),
+    },
+    BuiltinTheme {
+        id: "nord",
+        name: "Nord",
+        css: include_str!("../../themes/nord.css"),
+    },
+    BuiltinTheme {
+        id: "gruvbox-dark",
+        name: "Gruvbox Dark",
+        css: include_str!("../../themes/gruvbox-dark.css"),
+    },
+    BuiltinTheme {
+        id: "gruvbox-light",
+        name: "Gruvbox Light",
+        css: include_str!("../../themes/gruvbox-light.css"),
+    },
+    BuiltinTheme {
+        id: "solarized-light",
+        name: "Solarized Light",
+        css: include_str!("../../themes/solarized-light.css"),
+    },
+    BuiltinTheme {
+        id: "solarized-dark",
+        name: "Solarized Dark",
+        css: include_str!("../../themes/solarized-dark.css"),
+    },
+    BuiltinTheme {
+        id: "one-dark",
+        name: "One Dark",
+        css: include_str!("../../themes/one-dark.css"),
+    },
+    BuiltinTheme {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        css: include_str!("../../themes/tokyo-night.css"),
+    },
+];
+
+/// A theme file as exposed to the frontend. Every theme (built-in or custom)
+/// is stored as its own `.css` file in the app config `themes/` directory.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThemeFile {
+    pub id: String,
+    pub name: String,
+    pub css: String,
+    pub builtin: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,8 +110,10 @@ pub struct Settings {
     pub vim_mode: bool,
     /// Whether the markdown formatting toolbar is visible.
     pub show_toolbar: bool,
-    /// Built-in theme id (e.g. "default", "github-dark") or "custom".
+    /// Theme id (a built-in id or the id of a custom theme file in themes/).
     pub theme: String,
+    /// Interface zoom factor (1.0 = 100%).
+    pub zoom: f64,
     /// Empty vector means the whole vault (including all subfolders).
     pub graph_folders: Vec<String>,
     pub sidebar_width: Option<u32>,
@@ -32,6 +126,7 @@ impl Default for Settings {
             vim_mode: true,
             show_toolbar: true,
             theme: "default".to_string(),
+            zoom: 1.0,
             graph_folders: Vec::new(),
             sidebar_width: None,
         }
@@ -74,20 +169,143 @@ fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn theme_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(config_dir(app)?.join("theme.css"))
-}
-
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(config_dir(app)?.join("settings.json"))
 }
 
-fn ensure_theme(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let path = theme_path(app)?;
-    if !path.exists() {
-        fs::write(&path, DEFAULT_THEME_CSS).map_err(|e| format!("Could not write theme: {e}"))?;
+fn themes_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = config_dir(app)?.join("themes");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create themes directory: {e}"))?;
+    Ok(dir)
+}
+
+fn is_builtin_theme(id: &str) -> bool {
+    BUILTIN_THEMES.iter().any(|t| t.id == id)
+}
+
+fn builtin_theme(id: &str) -> Option<&'static BuiltinTheme> {
+    BUILTIN_THEMES.iter().find(|t| t.id == id)
+}
+
+fn valid_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn sanitize_theme_display_name(name: &str) -> Result<String, String> {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        return Err("Theme name cannot be empty".into());
     }
-    Ok(path)
+    if cleaned.chars().count() > 60 {
+        return Err("Theme name is too long (maximum 60 characters)".into());
+    }
+    if cleaned.contains("*/") {
+        return Err("Theme name may not contain */".into());
+    }
+    Ok(cleaned)
+}
+
+fn slugify_theme_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    slug.trim_matches('-').to_string()
+}
+
+fn theme_name_from_css(css: &str, fallback: &str) -> String {
+    for line in css.lines().take(5) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("/* Name:") {
+            if let Some(name) = rest.strip_suffix("*/") {
+                let name = name.trim();
+                if !name.is_empty() {
+                    return name.to_string();
+                }
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn strip_theme_name_header(css: &str) -> String {
+    let mut lines = css.lines();
+    if let Some(first) = lines.next() {
+        let trimmed = first.trim();
+        if trimmed.starts_with("/* Name:") && trimmed.ends_with("*/") {
+            return lines.collect::<Vec<_>>().join("\n");
+        }
+    }
+    css.to_string()
+}
+
+fn theme_file_path_for(app: &tauri::AppHandle, id: &str) -> Result<PathBuf, String> {
+    if !valid_theme_id(id) {
+        return Err(format!("Invalid theme id: {id}"));
+    }
+    Ok(themes_dir(app)?.join(format!("{id}.css")))
+}
+
+/// Ensures the user's themes directory exists and contains a `.css` file for
+/// every pre-installed theme. Also migrates the old single `theme.css` custom
+/// file into `themes/custom.css` when it differs from the default theme.
+fn seed_builtin_themes(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = themes_dir(app)?;
+
+    let legacy = config_dir(app)?.join("theme.css");
+    let migrated = dir.join("custom.css");
+    if legacy.exists() && !migrated.exists() {
+        if let Ok(old_css) = fs::read_to_string(&legacy) {
+            if !old_css.trim().is_empty() && old_css.trim() != DEFAULT_THEME_CSS.trim() {
+                let body = strip_theme_name_header(&old_css);
+                let wrapped = format!("/* Name: Custom */\n{body}");
+                if fs::write(&migrated, wrapped).is_ok() {
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
+        }
+    }
+
+    for theme in BUILTIN_THEMES {
+        let path = dir.join(format!("{}.css", theme.id));
+        if !path.exists() {
+            fs::write(&path, theme.css)
+                .map_err(|e| format!("Could not write built-in theme {}: {e}", theme.id))?;
+        }
+    }
+    Ok(dir)
+}
+
+fn read_theme_file(path: &Path, id: &str, builtin: bool) -> Result<ThemeFile, String> {
+    let css = fs::read_to_string(path).map_err(|e| format!("Could not read theme {id}: {e}"))?;
+    let name = if builtin {
+        builtin_theme(id)
+            .map(|t| t.name.to_string())
+            .unwrap_or_else(|| id.to_string())
+    } else {
+        theme_name_from_css(&css, id)
+    };
+    Ok(ThemeFile {
+        id: id.to_string(),
+        name,
+        css,
+        builtin,
+    })
 }
 
 fn validate_root(root: &str) -> Result<PathBuf, String> {
@@ -337,28 +555,122 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
 }
 
 #[tauri::command]
-fn get_theme(app: tauri::AppHandle) -> Result<String, String> {
-    let path = ensure_theme(&app)?;
-    fs::read_to_string(&path).map_err(|e| format!("Could not read theme: {e}"))
+fn list_themes(app: tauri::AppHandle) -> Result<Vec<ThemeFile>, String> {
+    let dir = seed_builtin_themes(&app)?;
+    let mut themes = Vec::new();
+
+    for theme in BUILTIN_THEMES {
+        let path = dir.join(format!("{}.css", theme.id));
+        if let Ok(file) = read_theme_file(&path, theme.id, true) {
+            themes.push(file);
+        }
+    }
+
+    let mut custom = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            let Some(id) = file_name.strip_suffix(".css") else {
+                continue;
+            };
+            if id.is_empty() || !valid_theme_id(id) || is_builtin_theme(id) {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(file) = read_theme_file(&path, id, false) {
+                custom.push(file);
+            }
+        }
+    }
+    custom.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    themes.extend(custom);
+    Ok(themes)
 }
 
 #[tauri::command]
-fn save_theme(app: tauri::AppHandle, css: String) -> Result<(), String> {
-    let path = ensure_theme(&app)?;
-    fs::write(&path, css).map_err(|e| format!("Could not save theme: {e}"))
+fn create_theme(
+    app: tauri::AppHandle,
+    name: String,
+    css: String,
+) -> Result<ThemeFile, String> {
+    let dir = seed_builtin_themes(&app)?;
+    let display_name = sanitize_theme_display_name(&name)?;
+    let base_id = slugify_theme_name(&display_name);
+    if base_id.is_empty() {
+        return Err("Theme name must contain at least one letter or number.".into());
+    }
+
+    let mut id = base_id.clone();
+    let mut suffix = 2;
+    while dir.join(format!("{id}.css")).exists() || is_builtin_theme(&id) {
+        id = format!("{base_id}-{suffix}");
+        suffix += 1;
+    }
+
+    let body = strip_theme_name_header(&css);
+    let content = format!("/* Name: {display_name} */\n{body}");
+    let path = dir.join(format!("{id}.css"));
+    fs::write(&path, &content).map_err(|e| format!("Could not create theme: {e}"))?;
+    Ok(ThemeFile {
+        id,
+        name: display_name,
+        css: content,
+        builtin: false,
+    })
 }
 
 #[tauri::command]
-fn reset_theme(app: tauri::AppHandle) -> Result<String, String> {
-    let path = ensure_theme(&app)?;
-    fs::write(&path, DEFAULT_THEME_CSS).map_err(|e| format!("Could not write theme: {e}"))?;
-    Ok(DEFAULT_THEME_CSS.to_string())
+fn save_theme_file(app: tauri::AppHandle, id: String, css: String) -> Result<ThemeFile, String> {
+    let _ = seed_builtin_themes(&app)?;
+    let path = theme_file_path_for(&app, &id)?;
+    if !path.exists() {
+        return Err(format!("Theme not found: {id}"));
+    }
+    fs::write(&path, &css).map_err(|e| format!("Could not save theme: {e}"))?;
+    let builtin = is_builtin_theme(&id);
+    let name = if builtin {
+        builtin_theme(&id)
+            .map(|t| t.name.to_string())
+            .unwrap_or_else(|| id.clone())
+    } else {
+        theme_name_from_css(&css, &id)
+    };
+    Ok(ThemeFile {
+        id,
+        name,
+        css,
+        builtin,
+    })
 }
 
 #[tauri::command]
-fn theme_file_path(app: tauri::AppHandle) -> Result<String, String> {
-    let path = ensure_theme(&app)?;
-    Ok(path.to_string_lossy().to_string())
+fn delete_theme(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let _ = seed_builtin_themes(&app)?;
+    if is_builtin_theme(&id) {
+        return Err("Built-in themes cannot be deleted; use Reset to Default instead.".into());
+    }
+    let path = theme_file_path_for(&app, &id)?;
+    if !path.exists() {
+        return Err(format!("Theme not found: {id}"));
+    }
+    fs::remove_file(&path).map_err(|e| format!("Could not delete theme: {e}"))
+}
+
+#[tauri::command]
+fn default_theme_css(id: String) -> Result<String, String> {
+    builtin_theme(&id)
+        .map(|t| t.css.to_string())
+        .ok_or_else(|| format!("No built-in theme named {id}"))
+}
+
+#[tauri::command]
+fn theme_dir_path(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = seed_builtin_themes(&app)?;
+    Ok(dir.to_string_lossy().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -641,10 +953,12 @@ pub fn run() {
             open_url,
             get_settings,
             save_settings,
-            get_theme,
-            save_theme,
-            reset_theme,
-            theme_file_path,
+            list_themes,
+            create_theme,
+            save_theme_file,
+            delete_theme,
+            default_theme_css,
+            theme_dir_path,
             scan_graph
         ])
         .run(tauri::generate_context!())

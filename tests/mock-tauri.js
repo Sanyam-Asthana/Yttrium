@@ -18,15 +18,27 @@ export async function installMock(page, fixture) {
         vim_mode: true,
         show_toolbar: true,
         theme: 'default',
+        zoom: 1,
         graph_folders: [],
         sidebar_width: null,
       };
+      const themes = (fixture.themes && fixture.themes.length
+        ? fixture.themes
+        : [{ id: 'default', name: 'Default (Yttrium)', css: defaultTheme, builtin: true, defaultCss: defaultTheme }]
+      ).map((t) => ({
+        id: t.id,
+        name: t.name || t.id,
+        css: t.css,
+        builtin: !!t.builtin,
+        defaultCss: t.defaultCss ?? (t.builtin ? t.css : null),
+      }));
+      const themeDirPath = fixture.themeDirPath || '/mock/config/themes';
       const mock = {
         files,
         dirs,
         calls,
         settings,
-        theme: fixture.theme || defaultTheme,
+        themes,
         pickFolder: fixture.pickFolder || null,
       };
       window.__mock = mock;
@@ -235,10 +247,60 @@ export async function installMock(page, fixture) {
         async open_url({ url }) { calls.push({ cmd: 'open_url', url }); return null; },
         async get_settings() { return JSON.parse(JSON.stringify(settings)); },
         async save_settings({ settings: next }) { Object.assign(settings, next); mock.settings = settings; return null; },
-        async get_theme() { return mock.theme; },
-        async save_theme({ css }) { mock.theme = css; return null; },
-        async reset_theme() { mock.theme = defaultTheme; return mock.theme; },
-        async theme_file_path() { return '/mock/config/theme.css'; },
+        async list_themes() {
+          return themes.map(({ id, name, css, builtin }) => ({ id, name, css, builtin }));
+        },
+        async create_theme({ name, css }) {
+          const display = String(name || '').trim().replace(/\s+/g, ' ');
+          if (!display) throw 'Theme name cannot be empty';
+          const base = display
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+          if (!base) throw 'Theme name must contain at least one letter or number.';
+          let id = base;
+          let n = 2;
+          while (themes.some((t) => t.id === id)) {
+            id = `${base}-${n}`;
+            n++;
+          }
+          const body = String(css || '').replace(/^\s*\/\* Name:[\s\S]*?\*\/\s*/, '');
+          const content = `/* Name: ${display.replace(/\*\//g, '')} */\n${body}`;
+          const entry = {
+            id,
+            name: display,
+            css: content,
+            builtin: false,
+            defaultCss: null,
+          };
+          themes.push(entry);
+          return { id: entry.id, name: entry.name, css: entry.css, builtin: entry.builtin };
+        },
+        async save_theme_file({ id, css }) {
+          const t = themes.find((x) => x.id === id);
+          if (!t) throw `Theme not found: ${id}`;
+          t.css = css;
+          if (!t.builtin) {
+            const m = /^\s*\/\* Name:\s*([\s\S]*?)\*\//.exec(css);
+            if (m && m[1].trim()) t.name = m[1].trim();
+          }
+          return { id: t.id, name: t.name, css: t.css, builtin: t.builtin };
+        },
+        async delete_theme({ id }) {
+          const t = themes.find((x) => x.id === id);
+          if (!t) throw `Theme not found: ${id}`;
+          if (t.builtin) throw 'Built-in themes cannot be deleted; use Reset to Default instead.';
+          themes.splice(themes.indexOf(t), 1);
+          return null;
+        },
+        async default_theme_css({ id }) {
+          const t = themes.find((x) => x.id === id);
+          if (!t || !t.builtin) throw `No built-in theme named ${id}`;
+          return t.defaultCss ?? t.css;
+        },
+        async theme_dir_path() {
+          return themeDirPath;
+        },
         async scan_graph({ folders }) {
           calls.push({ cmd: 'scan_graph', folders });
           return scanGraph(folders || []);
