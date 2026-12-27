@@ -1,6 +1,6 @@
 [package]
 name = "yttrium"
-version = "0.1.2"
+version = "0.1.3"
 description = "Yttrium — a lightweight markdown knowledge system"
 authors = ["Yttrium"]
 edition = "2021"

@@ -290,28 +290,40 @@ if grep -q '"message"[[:space:]]*:[[:space:]]*"Not Found"' "$RELEASE_JSON" 2>/de
   die "release not found: $REPO $VERSION"
 fi
 
-# Parse pretty-printed GitHub release JSON: pair each asset "name" with its
-# "browser_download_url". Uses "|" as separator (not valid in asset URLs/names).
+# Parse the release JSON's assets array. GitHub's REST API may return compact
+# single-line JSON (as well as pretty-printed JSON), so flatten newlines first
+# and scan the assets array directly for each asset's name + download URL.
+tr -d '\r\n' < "$RELEASE_JSON" > "$TMP/release.flat.json"
 awk '
-  /"assets": \[/ { in_assets = 1; next }
-  in_assets && /^  \],?[[:space:]]*$/ { in_assets = 0 }
-  in_assets && /"name":/ {
-    line = $0
-    sub(/^[[:space:]]*"name":[[:space:]]*"/, "", line)
-    sub(/",?[[:space:]]*$/, "", line)
-    name = line
-    next
-  }
-  in_assets && /"browser_download_url":/ {
-    line = $0
-    sub(/^[[:space:]]*"browser_download_url":[[:space:]]*"/, "", line)
-    sub(/",?[[:space:]]*$/, "", line)
-    if (name != "") {
-      print name "|" line
-      name = ""
+  {
+    s = $0
+    start = index(s, "\"assets\":")
+    if (start == 0) exit
+    s = substr(s, start + length("\"assets\":"))
+    sub(/^[[:space:]]*\[/, "", s)
+    if (match(s, /\][[:space:]]*,[[:space:]]*"tarball_url"/)) {
+      s = substr(s, 1, RSTART - 1)
+    }
+
+    while (length(s) > 0) {
+      if (!match(s, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) break
+      nameTok = substr(s, RSTART, RLENGTH)
+      sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", nameTok)
+      sub(/"$/, "", nameTok)
+      s = substr(s, RSTART + RLENGTH)
+
+      if (!match(s, /"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"/)) break
+      urlTok = substr(s, RSTART, RLENGTH)
+      sub(/^"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", urlTok)
+      sub(/"$/, "", urlTok)
+      s = substr(s, RSTART + RLENGTH)
+
+      if (nameTok != "" && urlTok != "") {
+        print nameTok "|" urlTok
+      }
     }
   }
-' "$RELEASE_JSON" > "$ASSET_PAIRS"
+' "$TMP/release.flat.json" > "$ASSET_PAIRS"
 
 if [ ! -s "$ASSET_PAIRS" ]; then
   die "no downloadable assets found in release $REPO $VERSION"

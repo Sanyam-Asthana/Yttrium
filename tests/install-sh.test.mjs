@@ -71,7 +71,9 @@ async function startReleaseServer() {
           browser_download_url: `${origin}/download/99/SHA256SUMS`,
         });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ tag_name: 'release-0.1.0', assets: assetList }, null, 2));
+        // GitHub's API currently returns compact single-line JSON; keep the
+        // default fixture compact so the parser stays compatible with it.
+        res.end(JSON.stringify({ tag_name: 'release-0.1.0', assets: assetList }));
         return;
       }
       if (urlPath === '/download/99/SHA256SUMS') {
