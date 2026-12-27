@@ -47,9 +47,6 @@ themes/                    embedded sources for built-in themes, one CSS file ea
   solarized-dark.css       Solarized Dark
   one-dark.css             One Dark
   tokyo-night.css          Tokyo Night
-scripts/
-  ytt                      `ytt [folder]` CLI wrapper (macOS bundle-aware + Linux binary lookup)
-  install-cli.sh           installs ytt into /usr/local/bin or ~/.local/bin
 src/                       frontend modules (loaded from src/main.js)
   main.js                  imports styles.css and app.js
   app.js                   state, tabs, explorer, wikilinks, graph scope, UI glue
@@ -68,9 +65,16 @@ src-tauri/
   icons/                   generated app icons (png/icns/ico)
   src/main.rs              calls yttrium_lib::run()
   src/lib.rs               all Tauri commands, graph scanning, menu setup, tests
+scripts/
+  ytt                      `ytt [folder]` CLI wrapper (macOS bundle-aware + Linux binary lookup)
+  install-cli.sh           installs ytt into /usr/local/bin or ~/.local/bin
+  install.sh               full Linux + macOS app installer (downloads a release, verifies SHA256SUMS)
+.github/workflows/
+  release.yml              tag-triggered release pipeline (Linux + universal macOS, assets, SHA256SUMS)
 tests/
   mock-tauri.js            in-browser mock of the Rust IPC layer + event bus (themes fixtures from themes/*.css)
   e2e.mjs                  Playwright end-to-end test (168 checks, incl. Linux keybindings and CLI flows)
+  install-sh.test.mjs      install.sh tests with a mock GitHub Releases API + fake OS tools (5 tests)
 SPEC.md                    original specification
 ```
 
@@ -147,6 +151,14 @@ is arm64 only (3.8 MB `.app`); for other architectures use
     switching vaults, and `cli-install-result` toast.
 - `mock-tauri.js` now includes a simple event bus (`event.listen`) and a
   `take_initial_folder` handler (returns `fixture.initialFolder` once).
+- `tests/install-sh.test.mjs` (`node --test`, also run by `npm test`) spins up a
+  local mock GitHub Releases API and fake platform tools (`uname`, `hdiutil`,
+  `ditto`, `sudo`, `apt-get`) to exercise `scripts/install.sh` on any host:
+  help/arg validation; Linux `--user` AppImage install (wrapper, desktop file,
+  icon, wrapper invocation with `--open-folder`, uninstall); Linux `.deb`
+  selection + apt-get invocation; macOS `--user` DMG mount/install of
+  `Yttrium.app` + `ytt` + uninstall; and checksum-mismatch rejection. Tests set
+  `YTTRIUM_API_BASE` to the mock server and use isolated `HOME` temp dirs.
 - The suite launches Chromium via `playwright-core` using
   `/Applications/Helium.app/Contents/MacOS/Helium` by default. Change
   `executablePath` in `tests/e2e.mjs` (or install Playwright's Chromium) on
@@ -749,6 +761,93 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
   applies the CSS of the theme named by `settings.theme` (falling back to
   `default` if the id is missing). `reloadThemesFromDisk()` repeats this on
   window focus. There is no `fetch()` of theme files from the frontend.
+
+## Release pipeline & `install.sh`
+
+### GitHub Actions workflow (`.github/workflows/release.yml`)
+
+- **Trigger:** `on.push.tags: ['release*']` — the workflow runs **only** when a
+  tag whose name starts with `release` is pushed (`release`, `release-0.1.0`,
+  …). It never runs on branch pushes or pull requests.
+- **Permissions:** `contents: write` (to create the GitHub Release); concurrency
+  group keyed by tag so duplicate runs don't race.
+- **`build-linux` (ubuntu-22.04):** installs WebKitGTK 4.1 / GTK build
+  prerequisites (no OpenSSL needed), Node 20, Rust stable, caches Cargo, runs
+  `npm ci`, runs `cargo test --manifest-path src-tauri/Cargo.toml`, builds with
+  `npx --yes "@tauri-apps/cli@^2" build --bundles deb,rpm,appimage`, and uploads
+  the three Linux bundles as the `linux-artifacts` artifact.
+- **`build-macos` (macos-14):** installs both `aarch64-apple-darwin` and
+  `x86_64-apple-darwin` Rust targets, runs `npm ci`, builds with
+  `--target universal-apple-darwin --bundles app,dmg` (`CI: true` avoids Finder
+  automation issues in `create-dmg`), and uploads the universal `.dmg` as
+  `macos-artifacts`.
+- **`release` (ubuntu-latest, after both builds):** merges artifacts into
+  `dist/`, copies `scripts/install.sh` and `src-tauri/icons/128x128@2x.png` as
+  `icon.png`, generates `SHA256SUMS` for every top-level file, and creates a
+  GitHub Release for the tag via `softprops/action-gh-release@v2` with all files
+  attached (`install.sh`, `SHA256SUMS`, `icon.png`, `.deb`, `.rpm`, `.AppImage`,
+  `.dmg`).
+- **Cutting a release:**
+  1. Bump the version consistently in `package.json`, `src-tauri/Cargo.toml`
+     (and `Cargo.lock` via `cargo check`), and `src-tauri/tauri.conf.json`.
+  2. Commit the change and run `npm test` + `cargo test`.
+  3. Tag and push: `git tag release-0.1.0 && git push origin release-0.1.0`
+     (any tag starting with `release` triggers the workflow).
+  4. Watch the Actions run; the Release page gets the artifacts, `install.sh`,
+     and checksums. Artifact file names include the version from
+     `tauri.conf.json`, not the tag text — `install.sh` discovers assets through
+     the GitHub Releases API so the tag can be anything starting with `release`.
+- **Not yet done by CI:** macOS Developer ID signing/notarization (the app is
+  ad-hoc signed; `install.sh` clears the quarantine attribute on install),
+  Windows builds, and UI e2e in CI (Playwright's executable is currently
+  hard-coded to macOS Helium in `tests/e2e.mjs`).
+
+### `scripts/install.sh`
+
+Bash installer for Linux and macOS (Windows unsupported). Typical flow:
+
+1. Parse flags: `--version TAG` (default latest), `--user` / `--system`,
+   `--format auto|deb|rpm|appimage` (Linux), `--repo OWNER/REPO`, `--uninstall`.
+   Env overrides: `YTTRIUM_REPO` (default `Sanyam-Asthana/Yttrium`),
+   `YTTRIUM_VERSION`, `YTTRIUM_FORMAT`, `YTTRIUM_API_BASE` (default
+   `https://api.github.com`; used by tests to point at a mock). Detects
+   `uname -s`/`-m`, requires Linux or Darwin.
+2. Fetches release metadata (`/repos/:repo/releases/latest` or `/tags/:tag`),
+   parses asset names + `browser_download_url`s with `awk` (pretty-printed
+   GitHub JSON), and optionally downloads the `SHA256SUMS` asset.
+3. `download_asset` downloads via `curl` (or `wget`) into a temp dir and
+   verifies the SHA-256 hash (`sha256sum`, `shasum -a 256`, or `openssl dgst`).
+   Checksum mismatch aborts; a missing `SHA256SUMS`/entry warns and continues.
+4. **Linux:**
+   - Chooses format: `auto` → `--user` forces AppImage; otherwise Debian/Ubuntu
+     (`ID`/`ID_LIKE`) → deb, Fedora/RHEL/CentOS/SUSE → rpm, else AppImage.
+   - Matches asset filenames case-insensitively with architecture regexes
+     (`amd64|x86_64` or `arm64|aarch64`); falls back to extension match.
+   - `.deb`: `apt-get install -y` (or `apt`, or `dpkg -i` + `apt-get -f`);
+     `.rpm`: `dnf` / `yum` / `zypper` / `rpm`; both via `run_privileged`
+     (`sudo` unless root). Packages already contain `/usr/bin/ytt`.
+   - AppImage: installs to `~/.local/opt/yttrium/Yttrium.AppImage`; writes a
+     `~/.local/bin/ytt` wrapper (resolves `~`/relative folder to absolute and
+     `exec`s the AppImage with `--open-folder`; sets
+     `APPIMAGE_EXTRACT_AND_RUN=1` automatically when `/dev/fuse` is missing);
+     creates `~/.local/share/applications/yttrium.desktop` and installs the
+     optional `icon.png` release asset to hicolor icons; runs
+     `update-desktop-database` if present; warns if `~/.local/bin` is not on
+     `PATH`.
+5. **macOS:** selects a `.dmg` matching architecture (`universal|arm64|aarch64`
+   on Apple Silicon; `universal|x86_64|x64|intel` on Intel; falls back to any
+   `.dmg`), downloads/verifies, mounts with `hdiutil -nobrowse -mountpoint`,
+   copies `Yttrium.app` with `ditto` to `/Applications` (default, via `sudo` if
+   needed) or `~/Applications` (`--user`), clears
+   `com.apple.quarantine`, detaches the DMG (also on EXIT via trap), and copies
+   the bundled `Contents/Resources/ytt` to `/usr/local/bin/ytt` or
+   `~/.local/bin/ytt`.
+6. `--uninstall`: removes AppImage directory/desktop/icon/user CLI (Linux) or
+   macOS app + CLI. Respects `--user` (user-level paths only); default also
+   removes `/Applications/Yttrium.app` (via sudo if needed) and
+   `/usr/local/bin/ytt`. Never deletes user notes or
+   `<config dir>/com.yttrium.app` settings/themes. For `.deb`/`.rpm`, prints the
+   package-manager remove command.
 
 ## Common tasks & gotchas
 

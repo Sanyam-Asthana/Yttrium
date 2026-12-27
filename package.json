@@ -8,7 +8,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "install-cli": "sh scripts/install-cli.sh",
-    "test": "npm run build && node tests/e2e.mjs",
+    "test": "npm run build && node tests/e2e.mjs && node --test tests/install-sh.test.mjs",
     "test:e2e": "npm run build && node tests/e2e.mjs"
   },
   "dependencies": {

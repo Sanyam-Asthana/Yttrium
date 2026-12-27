@@ -13,6 +13,39 @@ I created Yttrium because I could find no existing program solving these problem
 > Yttrium uses your system WebView and a small Rust binary — no bundled Chromium,
 > no Electron, no background services.
 
+### Install script (Linux & macOS)
+
+The release page includes `install.sh`, which downloads the right package for
+your system, verifies its SHA-256 checksum (from `SHA256SUMS`), and installs
+Yttrium plus the `ytt` CLI:
+
+```sh
+curl -fsSL https://github.com/Sanyam-Asthana/Yttrium/releases/latest/download/install.sh -o install.sh
+less install.sh          # optional: inspect before running
+sh install.sh            # system install (sudo used if needed)
+sh install.sh --user     # no admin rights (user-level install)
+sh install.sh --version release-0.1.0
+sh install.sh --uninstall
+```
+
+What it does:
+
+- **Linux:** detects your distro and CPU architecture. On Debian/Ubuntu it
+  installs the `.deb` via `apt`; on Fedora/RHEL/SUSE the `.rpm` via
+  `dnf`/`zypper`; on any other distro (or with `--user`) it installs the
+  AppImage into `~/.local/opt/yttrium/`, adds a `~/.local/bin/ytt` wrapper and a
+  desktop entry/icon. `--format deb|rpm|appimage` overrides the choice.
+- **macOS:** downloads the universal `.dmg`, mounts it, installs
+  `Yttrium.app` to `/Applications` (or `~/Applications` with `--user`), clears
+  the download quarantine flag, and installs the bundled `ytt` CLI to
+  `/usr/local/bin/ytt` (or `~/.local/bin/ytt` with `--user`).
+- **Uninstall:** `install.sh --uninstall` removes the AppImage/macOS app and
+  `ytt` CLI; `.deb`/`.rpm` installs are removed with your package manager. Your
+  notes and Yttrium settings/themes are never deleted.
+- Works on **Linux and macOS** (not Windows; use the manual DMG/app on Mac or
+  build from source on Windows). Requires `curl` or `wget`; `shasum`/`sha256sum`
+  is used for checksum verification.
+
 ### macOS (Apple Silicon)
 
 Build from the repository folder (requires Rust, Node.js and the Tauri CLI — see
@@ -317,5 +350,14 @@ macOS, `Ctrl+` on Linux).
 ## Building, testing and contributing
 
 Developer documentation — architecture, build commands, tests and internals — lives in [DOCS.md](DOCS.md).
+
+### Releasing
+
+The GitHub Actions workflow (`.github/workflows/release.yml`) runs **only when
+a tag starting with `release` is pushed** (for example `release-0.1.0`). It
+builds Linux `.deb`/`.rpm`/`.AppImage` bundles and a universal macOS `.dmg`,
+generates `SHA256SUMS`, and publishes a GitHub Release with all artifacts plus
+`install.sh`. See [DOCS.md](DOCS.md#release-pipeline--installsh) for the full
+release checklist.
 
 ⚠️ This is a project I engineered using AI, with the primary specification written solely by me. DeepSeek V4.1 Flash 1214 was primarily used for the coding part, along with OpenCode as the harness.
