@@ -774,9 +774,10 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
 - **Git/LFS:** `node_modules/`, `dist/`, `src-tauri/target/`, `src-tauri/gen/`
   are ignored. Build artifacts including `Yttrium.app` live under
   `src-tauri/target/release/bundle/`.
-- **Linux:** Tauri 2 requires `webkit2gtk-4.1`, `librsvg2`, `libxdo`,
-  `libappindicator` and OpenSSL development packages (see the Linux section of
-  `README.md` for distro commands). `cargo tauri build` produces `.deb`, `.rpm`
+- **Linux:** Tauri 2 requires `webkit2gtk-4.1`, `librsvg2`, `libxdo` and
+  `libappindicator` development packages (see the Linux section of `README.md`
+  for distro commands). OpenSSL dev packages are **not** needed: Yttrium has no
+  TLS/HTTP crate in its dependency tree and opens URLs via the OS. `cargo tauri build` produces `.deb`, `.rpm`
   and `.AppImage` bundles under `src-tauri/target/release/bundle/`. Platform
   openers are cfg-gated (`open`, `xdg-open`, `cmd /C start`); config lives at
   `~/.config/com.yttrium.app/` with themes in `themes/*.css`. Default

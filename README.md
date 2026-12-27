@@ -53,13 +53,13 @@ system prerequisites first, then build and install a bundle.
 ```sh
 sudo apt update
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
-  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
 **Fedora**
 
 ```sh
-sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file \
+sudo dnf install webkit2gtk4.1-devel curl wget file \
   libappindicator-gtk3-devel librsvg2-devel libxdo-devel
 sudo dnf group install "c-development"
 ```
@@ -67,7 +67,7 @@ sudo dnf group install "c-development"
 **Arch Linux**
 
 ```sh
-sudo pacman -Syu base-devel webkit2gtk-4.1 curl wget file openssl \
+sudo pacman -Syu base-devel webkit2gtk-4.1 curl wget file \
   libayatana-appindicator librsvg xdotool
 ```
 
