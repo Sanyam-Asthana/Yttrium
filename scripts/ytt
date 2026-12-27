@@ -1,0 +1,172 @@
+#!/bin/sh
+# ytt — open a folder in Yttrium.
+#
+# Usage: ytt [folder]
+#   Opens FOLDER (default: current directory) in Yttrium. If Yttrium is already
+#   running, the folder is forwarded to the existing window (single instance).
+#
+# Works both when installed inside Yttrium.app/Contents/Resources/ytt (macOS),
+# as /usr/bin/ytt in packages, or copied/symlinked into a directory on PATH.
+
+set -eu
+
+usage() {
+  cat <<'EOF'
+Usage: ytt [folder]
+
+Open FOLDER (default: current directory) in Yttrium. If Yttrium is already
+running, the folder is opened in the existing window.
+
+Environment overrides:
+  YTTRIUM_APP   macOS: path to Yttrium.app
+  YTTRIUM_BIN   Linux: path to the Yttrium binary
+EOF
+}
+
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  --version)
+    echo "ytt (Yttrium CLI) 0.1.0"
+    exit 0
+    ;;
+esac
+
+if [ "$#" -gt 1 ]; then
+  echo "ytt: too many arguments (expected at most one folder)" >&2
+  usage >&2
+  exit 2
+fi
+
+folder="${1:-.}"
+case "$folder" in
+  "~") folder="$HOME" ;;
+  "~/"*) folder="$HOME/${folder#??}" ;;
+esac
+
+if [ ! -d "$folder" ]; then
+  echo "ytt: not a folder: $folder" >&2
+  exit 1
+fi
+
+# Absolute, symlink-resolved folder path (so the app never depends on our cwd).
+abs_folder="$(cd "$folder" && pwd -P)"
+
+# Resolve the script's own path (following symlinks).
+resolve_self() {
+  path="$1"
+  while [ -L "$path" ]; do
+    link="$(readlink "$path")" || break
+    case "$link" in
+      /*) path="$link" ;;
+      *) path="$(dirname "$path")/$link" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$path")" 2>/dev/null && pwd -P)" || {
+    printf '%s\n' "$path"
+    return 0
+  }
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+self_path="$0"
+case "$self_path" in
+  */*) ;;
+  *) self_path="$(command -v "$self_path" 2>/dev/null || printf '%s' "$self_path")" ;;
+esac
+SELF="$(resolve_self "$self_path")"
+SELF_DIR="$(dirname "$SELF")"
+
+system_name="$(uname -s)"
+
+if [ "$system_name" = "Darwin" ]; then
+  find_app() {
+    if [ -n "${YTTRIUM_APP:-}" ] && [ -d "$YTTRIUM_APP" ]; then
+      printf '%s\n' "$YTTRIUM_APP"
+      return 0
+    fi
+    # Bundled layout: .../Yttrium.app/Contents/Resources/ytt
+    if [ "$(basename "$SELF_DIR")" = "Resources" ] &&
+       [ "$(basename "$(dirname "$SELF_DIR")")" = "Contents" ]; then
+      (cd "$SELF_DIR/../.." && pwd -P)
+      return 0
+    fi
+    repo_root="$(cd "$SELF_DIR/.." 2>/dev/null && pwd -P || true)"
+    for candidate in \
+      "/Applications/Yttrium.app" \
+      "$HOME/Applications/Yttrium.app" \
+      "${repo_root:-/nonexistent}/src-tauri/target/release/bundle/macos/Yttrium.app"; do
+      if [ -d "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  if ! app_path="$(find_app)"; then
+    echo "ytt: could not find Yttrium.app." >&2
+    echo "     Install it in /Applications, or set YTTRIUM_APP to the app bundle path." >&2
+    exit 1
+  fi
+
+  if ! command -v open >/dev/null 2>&1; then
+    echo "ytt: 'open' command not found; cannot launch Yttrium.app" >&2
+    exit 1
+  fi
+
+  # -n forces a new process even if Yttrium is already running; the app's
+  # single-instance handler forwards the folder and focuses the existing window.
+  if ! open -n -a "$app_path" --args --open-folder "$abs_folder"; then
+    echo "ytt: failed to launch $app_path" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+# Linux and other Unix desktops: launch the Yttrium binary directly.
+find_binary() {
+  if [ -n "${YTTRIUM_BIN:-}" ]; then
+    if [ -x "$YTTRIUM_BIN" ]; then
+      printf '%s\n' "$YTTRIUM_BIN"
+      return 0
+    fi
+    echo "ytt: YTTRIUM_BIN is not executable: $YTTRIUM_BIN" >&2
+    return 1
+  fi
+  repo_root="$(cd "$SELF_DIR/.." 2>/dev/null && pwd -P || true)"
+  for candidate in \
+    "${repo_root:-/nonexistent}/src-tauri/target/release/yttrium" \
+    "${repo_root:-/nonexistent}/src-tauri/target/release/Yttrium" \
+    "$(command -v yttrium 2>/dev/null || true)" \
+    "$(command -v Yttrium 2>/dev/null || true)" \
+    "/usr/bin/yttrium" \
+    "/usr/bin/Yttrium" \
+    "/usr/local/bin/yttrium" \
+    "/usr/local/bin/Yttrium" \
+    "$HOME/.local/bin/yttrium" \
+    "$HOME/.local/bin/Yttrium"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! bin_path="$(find_binary)"; then
+  echo "ytt: could not find the Yttrium binary." >&2
+  echo "     Install Yttrium, or set YTTRIUM_BIN to the binary path." >&2
+  exit 1
+fi
+
+# Detach from the terminal so it returns immediately; a second instance forwards
+# the folder to the first and exits on its own.
+if command -v nohup >/dev/null 2>&1; then
+  nohup "$bin_path" --open-folder "$abs_folder" >/dev/null 2>&1 </dev/null &
+else
+  "$bin_path" --open-folder "$abs_folder" >/dev/null 2>&1 </dev/null &
+fi
+exit 0

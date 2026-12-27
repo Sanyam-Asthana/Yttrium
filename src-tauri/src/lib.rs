@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use tauri::menu::{MenuBuilder, SubmenuBuilder};
-use tauri::Manager;
+use std::sync::Mutex;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{Emitter, Manager, State};
 use walkdir::WalkDir;
 
 /// The default theme is kept as a standalone CSS file at `themes/default.css`
@@ -903,17 +904,232 @@ fn scan_graph(root: String, folders: Vec<String>) -> Result<GraphData, String> {
 }
 
 // ---------------------------------------------------------------------------
+// CLI (`ytt`) support
+// ---------------------------------------------------------------------------
+
+/// Folder passed on the command line (`--open-folder <path>` / `ytt <folder>`),
+/// held until the frontend picks it up during startup.
+pub struct PendingFolder(pub Mutex<Option<String>>);
+
+fn parse_open_folder_arg(args: &[String], cwd: &Path) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let value = if arg == "--open-folder" {
+            i += 1;
+            args.get(i).map(String::as_str)
+        } else if let Some(rest) = arg.strip_prefix("--open-folder=") {
+            Some(rest)
+        } else {
+            None
+        };
+        if let Some(value) = value {
+            let value = value.trim();
+            if value.is_empty() {
+                return None;
+            }
+            let path = Path::new(value);
+            let abs = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            };
+            return Some(abs.to_string_lossy().to_string());
+        }
+        i += 1;
+    }
+    // Also accept a bare folder argument: `Yttrium /path/to/folder`.
+    for arg in args.iter().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let path = Path::new(arg);
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        };
+        if abs.is_dir() {
+            return Some(abs.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn take_initial_folder(state: State<'_, PendingFolder>) -> Result<Option<String>, String> {
+    let pending = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "Folder state lock poisoned".to_string())?;
+        guard.take()
+    };
+    match pending {
+        None => Ok(None),
+        Some(folder) => {
+            validate_root(&folder)?;
+            Ok(Some(folder))
+        }
+    }
+}
+
+fn cli_source_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let bundled = resource_dir.join("ytt");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    // Development fallback when running from the repository (`cargo tauri dev`).
+    let repo_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("scripts")
+        .join("ytt");
+    if repo_script.is_file() {
+        return Some(repo_script);
+    }
+    None
+}
+
+fn write_cli_file(dir: &Path, content: &[u8]) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".ytt.tmp.{}", std::process::id()));
+    fs::write(&tmp, content).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Could not make ytt executable: {e}"))?;
+    }
+    let dest = dir.join("ytt");
+    fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Could not install {}: {e}", dest.display())
+    })?;
+    Ok(dest)
+}
+
+fn install_cli_impl(app: &tauri::AppHandle) -> Result<String, String> {
+    let source = cli_source_path(app)
+        .ok_or_else(|| "Could not find the bundled ytt script.".to_string())?;
+    let content =
+        fs::read(&source).map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+
+    if let Some(dir) = std::env::var_os("YTTRIUM_CLI_DIR") {
+        let dir = PathBuf::from(dir);
+        let dest = write_cli_file(&dir, &content)?;
+        return Ok(format!("Installed ytt to {}", dest.display()));
+    }
+
+    if let Ok(dest) = write_cli_file(Path::new("/usr/local/bin"), &content) {
+        return Ok(format!("Installed ytt to {}", dest.display()));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // macOS: ask for administrator privileges through the standard prompt so
+        // `ytt` lands in /usr/local/bin (already on PATH for most users).
+        let tmp = std::env::temp_dir().join(format!("ytt-install-{}", std::process::id()));
+        if fs::write(&tmp, &content).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+            }
+            let escaped = tmp
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let shell = format!(
+                "mkdir -p /usr/local/bin && cp \"{escaped}\" /usr/local/bin/ytt && chmod 755 /usr/local/bin/ytt"
+            );
+            let script = format!(
+                "do shell script \"{}\" with administrator privileges",
+                shell.replace('\\', "\\\\").replace('"', "\\\"")
+            );
+            let status = std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(&script)
+                .status();
+            let _ = fs::remove_file(&tmp);
+            if let Ok(status) = status {
+                if status.success() {
+                    return Ok("Installed ytt to /usr/local/bin/ytt".to_string());
+                }
+            }
+        }
+    }
+
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| "Could not determine the home directory.".to_string())?;
+    let dir = PathBuf::from(home).join(".local").join("bin");
+    let dest = write_cli_file(&dir, &content)?;
+    let in_path = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|p| p == dir))
+        .unwrap_or(false);
+    if in_path {
+        Ok(format!("Installed ytt to {}", dest.display()))
+    } else {
+        Ok(format!(
+            "Installed ytt to {}. Add {} to your PATH to run `ytt` from any terminal.",
+            dest.display(),
+            dir.display()
+        ))
+    }
+}
+
+fn run_cli_install(app: tauri::AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let (ok, message) = match install_cli_impl(&app) {
+            Ok(message) => (true, message),
+            Err(message) => (false, message),
+        };
+        let _ = handle.emit(
+            "cli-install-result",
+            serde_json::json!({ "ok": ok, "message": message }),
+        );
+    });
+}
+
+// ---------------------------------------------------------------------------
 // App entry
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let initial_folder = parse_open_folder_arg(&args, &cwd);
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            if let Some(folder) = parse_open_folder_arg(&argv, Path::new(&cwd)) {
+                let _ = app.emit("open-folder", folder);
+            }
+        }))
+        .manage(PendingFolder(Mutex::new(initial_folder)))
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "install-cli" {
+                run_cli_install(app.clone());
+            }
+        })
         .setup(|app| {
-            // Minimal macOS menu: keep clipboard actions, but leave Cmd+Z and
-            // Cmd+W to the webview so CodeMirror/vim and tab closing can use them.
+            // Minimal menu: keep clipboard actions, but leave Cmd+Z and Cmd+W to
+            // the webview so CodeMirror/vim and tab closing can use them.
+            let install_cli_item =
+                MenuItemBuilder::with_id("install-cli", "Install ytt Command-Line Tool…")
+                    .build(app)?;
             let app_menu = SubmenuBuilder::new(app, "Yttrium")
                 .about(None)
+                .separator()
+                .item(&install_cli_item)
                 .separator()
                 .hide()
                 .hide_others()
@@ -959,7 +1175,8 @@ pub fn run() {
             delete_theme,
             default_theme_css,
             theme_dir_path,
-            scan_graph
+            scan_graph,
+            take_initial_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yttrium");
@@ -979,6 +1196,46 @@ mod tests {
     fn normalize_handles_dot_segments() {
         assert_eq!(normalize_rel("./a/b/../c.md").as_deref(), Some("a/c.md"));
         assert_eq!(normalize_rel("../outside.md"), None);
+    }
+
+    #[test]
+    fn parses_open_folder_flag() {
+        let args: Vec<String> = ["yttrium", "--open-folder", "notes", "--other"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            parse_open_folder_arg(&args, Path::new("/tmp/work")).as_deref(),
+            Some("/tmp/work/notes")
+        );
+        let args: Vec<String> = ["yttrium", "--open-folder=/abs/dir"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            parse_open_folder_arg(&args, Path::new("/tmp/work")).as_deref(),
+            Some("/abs/dir")
+        );
+        let args: Vec<String> = ["yttrium", "--open-folder"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(parse_open_folder_arg(&args, Path::new("/tmp/work")), None);
+    }
+
+    #[test]
+    fn parses_bare_folder_argument() {
+        let tmp = std::env::temp_dir();
+        let args: Vec<String> = ["yttrium".to_string(), tmp.to_string_lossy().to_string()].to_vec();
+        assert_eq!(
+            parse_open_folder_arg(&args, Path::new("/tmp")),
+            Some(tmp.to_string_lossy().to_string())
+        );
+        let args: Vec<String> = ["yttrium", "--not-a-folder"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(parse_open_folder_arg(&args, Path::new("/tmp")), None);
     }
 
     #[test]

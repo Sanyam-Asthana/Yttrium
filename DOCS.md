@@ -47,6 +47,9 @@ themes/                    embedded sources for built-in themes, one CSS file ea
   solarized-dark.css       Solarized Dark
   one-dark.css             One Dark
   tokyo-night.css          Tokyo Night
+scripts/
+  ytt                      `ytt [folder]` CLI wrapper (macOS bundle-aware + Linux binary lookup)
+  install-cli.sh           installs ytt into /usr/local/bin or ~/.local/bin
 src/                       frontend modules (loaded from src/main.js)
   main.js                  imports styles.css and app.js
   app.js                   state, tabs, explorer, wikilinks, graph scope, UI glue
@@ -66,8 +69,8 @@ src-tauri/
   src/main.rs              calls yttrium_lib::run()
   src/lib.rs               all Tauri commands, graph scanning, menu setup, tests
 tests/
-  mock-tauri.js            in-browser mock of the Rust IPC layer (themes fixtures from themes/*.css)
-  e2e.mjs                  Playwright end-to-end test (150 checks, incl. Linux keybindings)
+  mock-tauri.js            in-browser mock of the Rust IPC layer + event bus (themes fixtures from themes/*.css)
+  e2e.mjs                  Playwright end-to-end test (168 checks, incl. Linux keybindings and CLI flows)
 SPEC.md                    original specification
 ```
 
@@ -132,6 +135,18 @@ is arm64 only (3.8 MB `.app`); for other architectures use
 - Other checks cover interface zoom persistence, plain-click vs Cmd/Ctrl-click
   behavior for wikilinks and markdown links (including clicking elsewhere on the
   same line), toolbar show/hide persistence, and image/PDF/theme rendering.
+- CLI coverage in `e2e.mjs`:
+  - `sh -n` syntax checks for `scripts/ytt`/`scripts/install-cli.sh`;
+    `ytt --help`, missing-folder and too-many-arguments errors; installs into a
+    temp dir with `--dest` and verifies the executable mode/content.
+  - Fake `uname`/`open` (macOS branch) and fake `uname` + `YTTRIUM_BIN` (Linux
+    branch) verify the launch command and `--open-folder <absolute path>` args.
+  - Browser context with `initialFolder` verifies initial CLI folder beats
+    `last_vault`, that `take_initial_folder` is invoked, and that `last_vault`
+    is saved. Emitting `open-folder` events verifies same-vault tab preservation,
+    switching vaults, and `cli-install-result` toast.
+- `mock-tauri.js` now includes a simple event bus (`event.listen`) and a
+  `take_initial_folder` handler (returns `fixture.initialFolder` once).
 - The suite launches Chromium via `playwright-core` using
   `/Applications/Helium.app/Contents/MacOS/Helium` by default. Change
   `executablePath` in `tests/e2e.mjs` (or install Playwright's Chromium) on
@@ -142,8 +157,9 @@ is arm64 only (3.8 MB `.app`); for other architectures use
   positions).
 - When adding a Rust command that the frontend invokes, add a matching handler to
   `tests/mock-tauri.js`, otherwise the UI suite will throw “Unknown mock command”.
-- Rust unit tests in `src-tauri/src/lib.rs` cover wikilink extraction, path
-  normalization, folder filtering and link resolution.
+- Rust unit tests in `src-tauri/src/lib.rs` (6 tests) cover wikilink extraction,
+  path normalization, folder filtering, link resolution and CLI `--open-folder`
+  argument parsing.
 
 ## Backend (`src-tauri/src/lib.rs`)
 
@@ -184,6 +200,7 @@ Registered in `run()` via `tauri::generate_handler!`:
 | `default_theme_css` | `id` | Returns the embedded original CSS for a built-in theme (used by “Reset to Built-in Default” without writing the file) |
 | `theme_dir_path` | — | Absolute path of the config `themes/` directory, shown in the Theme modal |
 | `scan_graph` | `root`, `folders` | Returns `{ nodes, edges }` for markdown files |
+| `take_initial_folder` | — | Takes (and clears) the folder passed on the command line via `--open-folder`, validates it with `validate_root`, returns `Result<Option<String>, String>` |
 
 **Theme file storage:** Every theme — including all pre-installed presets — is
 stored as its own `.css` file under `<app_config_dir>/themes/`:
@@ -278,6 +295,92 @@ the fields above (`saveSettingsSoon`).
    names match Rust parameter names; struct fields use serde names).
 4. Add a mock handler in `tests/mock-tauri.js`; add an assertion in
    `tests/e2e.mjs` if user-visible.
+
+## CLI (`ytt`) & single-instance forwarding
+
+### Flow
+
+```
+ytt [folder]  (scripts/ytt)
+  ├─ resolve folder to absolute real path (default: cwd)
+  ├─ macOS:  open -n -a Yttrium.app --args --open-folder <abs>
+  └─ Linux:  nohup <yttrium-binary> --open-folder <abs> &   (detached)
+        ├─ no running instance → app starts and opens the folder
+        └─ running instance → tauri-plugin-single-instance invokes the callback
+           in the first process, second process exits; callback focuses the
+           window and emits `open-folder` with the folder path
+```
+
+### Backend (`lib.rs`)
+
+- `parse_open_folder_arg(args, cwd)` handles `--open-folder <path>`,
+  `--open-folder=<path>`, and a bare positional directory (resolved relative to
+  `cwd`). Tested with unit tests.
+- `run()` parses `std::env::args()` before building; the result is stored in
+  managed state `PendingFolder(Mutex<Option<String>>)`. `take_initial_folder`
+  takes and validates it on first frontend boot.
+- `tauri-plugin-single-instance` is registered first on the builder. Its
+  callback receives `(app, argv, cwd)`, focuses/unminimizes the `main` window,
+  and emits `open-folder` when argv contains a folder. (No JS package or
+  capability permissions needed beyond core events.)
+- **Install CLI menu:** the `Yttrium` menu includes **Install ytt
+  Command-Line Tool…** (`MenuItemBuilder::with_id("install-cli", …)`).
+  `on_menu_event` spawns a thread running `install_cli_impl`:
+  1. Finds the script: `resource_dir()/ytt` (bundled) or
+     `CARGO_MANIFEST_DIR/../scripts/ytt` (dev).
+  2. Tries `YTTRIUM_CLI_DIR` if set, then `/usr/local/bin` (direct write).
+  3. On macOS, if `/usr/local/bin` isn't writable, runs `osascript` with
+     `administrator privileges` to copy `ytt` there (standard password prompt).
+  4. Otherwise installs to `~/.local/bin/ytt` (and mentions adding it to PATH if
+     needed). For `.deb`/`.rpm` packages this menu path isn't needed because
+     `ytt` is installed directly to `/usr/bin/ytt`.
+  5. Emits `cli-install-result` with `{ ok, message }`; the frontend shows it as
+     a toast.
+- **Packaging (`tauri.conf.json`):**
+  - `bundle.resources` maps `"../scripts/ytt": "ytt"` → macOS app bundle gets
+    `Contents/Resources/ytt` (resources config paths are relative to
+    `src-tauri/`).
+  - `bundle.linux.deb.files` / `rpm.files` map `"/usr/bin/ytt":
+    "../scripts/ytt"` (Tauri's `files` map is destination package path → local
+    source path).
+  - The source script is executable (`chmod +x`); Tauri's resource copy
+    preserves the mode.
+- **`scripts/install-cli.sh`:** copies `scripts/ytt` into `/usr/local/bin`
+  (via sudo when interactive) or `--user` → `~/.local/bin`, with `--dest` and
+  `--source` options (e.g. install directly from
+  `Yttrium.app/Contents/Resources/ytt`).
+
+### CLI script (`scripts/ytt`)
+
+- POSIX `sh`; supports `--help`, `--version`, one optional folder argument;
+  expands lone `~` / `~/…`; errors on missing folders or extra args.
+- Resolves its own path through symlinks (`readlink` loop). On macOS, if it
+  lives at `…/Yttrium.app/Contents/Resources/ytt`, the bundle is derived from
+  that path; otherwise it checks `YTTRIUM_APP`, `/Applications/Yttrium.app`,
+  `~/Applications/Yttrium.app`, and the repo release bundle.
+- On Unix-like non-Darwin systems it searches `YTTRIUM_BIN`, repo release
+  binaries, `yttrium`/`Yttrium` on `PATH`, and common `/usr/bin`,
+  `/usr/local/bin`, `~/.local/bin` locations, then launches detached with
+  `nohup` (so the terminal returns immediately). A second invocation forwards
+  to the first via the single-instance plugin and exits.
+- The folder is canonicalized (`cd … && pwd -P`) before being passed, so the app
+  never depends on the CLI's working directory (important with macOS `open`).
+
+### Frontend (`app.js` / `tauri.js`)
+
+- `setupNativeEventListeners()` registers `listen('open-folder', …)` (calls
+  `openVault(folder)` and shows a toast) and `listen('cli-install-result', …)`
+  (toast with `payload.message`, error style when `ok === false`).
+- `init()` calls `invoke('take_initial_folder')` after setup; if a folder is
+  returned it is opened and overrides `settings.last_vault`; if that fails (or
+  returns null) the remembered vault/welcome screen is used as before.
+- `openVault(folder)` compares the normalized path with the current
+  `state.vaultPath` (`sameVaultPath`); reopening the same folder only refreshes
+  the file tree and keeps tabs open, while a different folder saves/closes tabs
+  and switches vaults as usual. `settings.last_vault` is updated either way.
+- `src/tauri.js`'s `listen(event, handler)` wraps
+  `window.__TAURI__.event.listen` (previously unused) and returns its
+  `Promise<UnlistenFn>`.
 
 ## Frontend
 
@@ -559,7 +662,9 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
 - `invoke(cmd, args)` → `window.__TAURI__.core.invoke` (falls back to
   `window.__TAURI_INTERNALS__.invoke`).
 - `convertFileSrc(path)` → `window.__TAURI__.core.convertFileSrc`.
-- `listen` helper (currently unused, kept for future events).
+- `listen(event, handler)` → `window.__TAURI__.event.listen(event, handler)`;
+  used for `open-folder` and `cli-install-result`, mocked by an event bus in
+  `tests/mock-tauri.js` (`window.__mock.emit(event, payload)`).
 
 ### `src/platform.js`
 
@@ -700,5 +805,18 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
 - **Clipboard:** menu items for Cut/Copy/Paste remain in the native Edit menu
   because WKWebView needs them for clipboard shortcuts; do not remove them when
   editing the menu.
+- **CLI packaging:** `tauri.conf.json` resource/file paths are relative to
+  `src-tauri/` (hence `../scripts/ytt`). `bundle.resources` map is source →
+  destination in `Contents/Resources`; Linux `deb`/`rpm` `files` map is
+  destination package path → source path. `scripts/ytt` must stay executable
+  (resource copies rely on its mode). Adding new resources requires rebuilding
+  the app bundle (`cargo tauri build --bundles app` on macOS) and verifying
+  `Contents/Resources/ytt` exists.
+- **Single instance:** `tauri-plugin-single-instance` must be registered before
+  other plugins; the callback runs in the existing process with the second
+  process's `argv`/`cwd`. `take_initial_folder` is consumed once at boot; later
+  requests arrive through the `open-folder` event. On macOS the CLI uses
+  `open -n -a <bundle> --args --open-folder <abs>` (the `-n` is required so
+  arguments reach a new process even when Yttrium is already running).
 - **UI debug handle:** `window.__yttriumDebug` is intentionally available for
   diagnostics and e2e tests; it is not used by app logic.

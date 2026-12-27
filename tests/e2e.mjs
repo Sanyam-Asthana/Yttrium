@@ -4,7 +4,9 @@
 
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { installMock } from './mock-tauri.js';
@@ -204,6 +206,98 @@ async function main() {
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
+  // ------------------------------------------------------------------
+  // CLI scripts (scripts/ytt and scripts/install-cli.sh)
+  // ------------------------------------------------------------------
+  const yttScript = path.resolve(__dirname, '..', 'scripts', 'ytt');
+  const installScript = path.resolve(__dirname, '..', 'scripts', 'install-cli.sh');
+  for (const script of [yttScript, installScript]) {
+    const res = spawnSync('sh', ['-n', script], { encoding: 'utf8' });
+    check(`CLI script syntax valid: ${path.basename(script)}`, res.status === 0, res.stderr);
+  }
+  let cliRes = spawnSync('sh', [yttScript, '--help'], { encoding: 'utf8' });
+  check('ytt --help prints usage', cliRes.status === 0 && cliRes.stdout.includes('Usage: ytt'));
+  cliRes = spawnSync('sh', [yttScript, '/definitely/missing/folder/xyz'], { encoding: 'utf8' });
+  check('ytt errors for a missing folder', cliRes.status !== 0 && cliRes.stderr.includes('not a folder'));
+  cliRes = spawnSync('sh', [yttScript, 'one', 'two'], { encoding: 'utf8' });
+  check('ytt rejects extra arguments', cliRes.status !== 0 && cliRes.stderr.includes('too many arguments'));
+
+  // install-cli.sh into a temp directory
+  const tmpInstall = fs.mkdtempSync(path.join(os.tmpdir(), 'ytt-install-test-'));
+  cliRes = spawnSync('sh', [installScript, '--dest', tmpInstall], { encoding: 'utf8' });
+  const installedYtt = path.join(tmpInstall, 'ytt');
+  check(
+    'install-cli.sh installs an executable ytt script',
+    cliRes.status === 0 &&
+      fs.existsSync(installedYtt) &&
+      (fs.statSync(installedYtt).mode & 0o111) !== 0 &&
+      fs.readFileSync(installedYtt, 'utf8').includes('Usage: ytt'),
+    cliRes.stderr
+  );
+
+  // macOS branch: fake `uname` + `open` verify the launch command/args.
+  const tmpMac = fs.mkdtempSync(path.join(os.tmpdir(), 'ytt-mac-test-'));
+  const macBin = path.join(tmpMac, 'bin');
+  fs.mkdirSync(macBin);
+  fs.writeFileSync(path.join(macBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+  fs.writeFileSync(
+    path.join(macBin, 'open'),
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${tmpMac}/open-args.txt"\n`,
+    { mode: 0o755 }
+  );
+  const fakeApp = path.join(tmpMac, 'Yttrium.app');
+  fs.mkdirSync(fakeApp);
+  cliRes = spawnSync('sh', [yttScript, '.'], {
+    cwd: tmpMac,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${macBin}:${process.env.PATH}`, YTTRIUM_APP: fakeApp },
+  });
+  const openArgs = fs.existsSync(path.join(tmpMac, 'open-args.txt'))
+    ? fs.readFileSync(path.join(tmpMac, 'open-args.txt'), 'utf8')
+    : '';
+  check(
+    'ytt (macOS) launches app with -n and --open-folder <abs path>',
+    cliRes.status === 0 &&
+      openArgs.includes('-n') &&
+      openArgs.includes(fakeApp) &&
+      openArgs.includes('--open-folder') &&
+      openArgs.includes(fs.realpathSync(tmpMac)),
+    `${cliRes.stderr}\n${openArgs}`
+  );
+
+  // Linux branch: fake `uname` + fake YTTRIUM_BIN verify detached launch args.
+  const tmpLinux = fs.mkdtempSync(path.join(os.tmpdir(), 'ytt-linux-test-'));
+  const linuxBin = path.join(tmpLinux, 'bin');
+  fs.mkdirSync(linuxBin);
+  fs.writeFileSync(path.join(linuxBin, 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
+  const fakeYttrium = path.join(tmpLinux, 'yttrium');
+  fs.writeFileSync(
+    fakeYttrium,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${tmpLinux}/bin-args.txt"\n`,
+    { mode: 0o755 }
+  );
+  cliRes = spawnSync('sh', [yttScript, '.'], {
+    cwd: tmpLinux,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${linuxBin}:${process.env.PATH}`, YTTRIUM_BIN: fakeYttrium },
+  });
+  for (let i = 0; i < 20 && !fs.existsSync(path.join(tmpLinux, 'bin-args.txt')); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const binArgs = fs.existsSync(path.join(tmpLinux, 'bin-args.txt'))
+    ? fs.readFileSync(path.join(tmpLinux, 'bin-args.txt'), 'utf8')
+    : '';
+  check(
+    'ytt (Linux) launches binary with --open-folder <abs path>',
+    cliRes.status === 0 &&
+      binArgs.includes('--open-folder') &&
+      binArgs.includes(fs.realpathSync(tmpLinux)),
+    `${cliRes.stderr}\n${binArgs}`
+  );
+  for (const dir of [tmpInstall, tmpMac, tmpLinux]) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
   await installMock(page, fixture);
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
 
@@ -1004,6 +1098,89 @@ async function main() {
   check('No uncaught page errors (Linux flow)', page3Errors.length === 0, page3Errors.join('\n'));
   await page3.screenshot({ path: `${outDir}/10-linux-mode.png` });
   await context3.close();
+
+  // ------------------------------------------------------------------
+  // CLI / single-instance flow: initial folder arg + runtime open-folder event
+  // ------------------------------------------------------------------
+  const context4 = await browser.newContext({ viewport: { width: 1280, height: 840 }, deviceScaleFactor: 2 });
+  const page4 = await context4.newPage();
+  const page4Errors = [];
+  page4.on('pageerror', (e) => page4Errors.push(String(e)));
+  const fixture4 = {
+    vaultPath: '/mock/cli-vault',
+    initialFolder: '/mock/cli-vault',
+    files: {
+      'from-cli.md': '# Opened from CLI\n\nHello.\n',
+      'old-note.md': '# Old note\n',
+    },
+    dirs: [],
+    settings: {
+      last_vault: '/mock/old-vault',
+      vim_mode: true,
+      show_toolbar: true,
+      theme: 'default',
+      zoom: 1,
+      graph_folders: [],
+      sidebar_width: null,
+    },
+    themes: loadThemeFixtures(),
+  };
+  await installMock(page4, fixture4);
+  await page4.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
+  await page4.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'cli-vault');
+  await page4.waitForSelector('.tree-row.file[data-path="from-cli.md"]');
+  check('Initial CLI folder opens instead of last_vault', (await page4.textContent('#vault-name')) === 'cli-vault');
+  check(
+    'Frontend requests the initial folder from the backend',
+    await page4.evaluate(() => window.__mock.calls.some((c) => c.cmd === 'take_initial_folder'))
+  );
+  await page4.waitForTimeout(450);
+  check(
+    'CLI folder is remembered as last_vault',
+    (await page4.evaluate(() => window.__mock.settings.last_vault)) === '/mock/cli-vault'
+  );
+  check('No uncaught page errors (CLI startup flow)', page4Errors.length === 0, page4Errors.join('\n'));
+
+  // Opening a note, then re-opening the same folder via ytt keeps tabs alive.
+  await page4.click('.tree-row.file[data-path="from-cli.md"]');
+  await page4.waitForSelector('.tab.active');
+  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/cli-vault'));
+  await page4.waitForTimeout(200);
+  check(
+    'open-folder event for the current vault keeps tabs open',
+    (await page4.$$('.tab')).length === 1 &&
+      (await page4.textContent('.tab.active .tab-title')) === 'from-cli'
+  );
+
+  // Runtime open-folder event (forwarded from a second `ytt` invocation).
+  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/event-vault'));
+  await page4.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'event-vault');
+  check('open-folder event switches the vault', (await page4.textContent('#vault-name')) === 'event-vault');
+  check(
+    'open-folder event closes tabs from the previous vault',
+    (await page4.$$('.tab')).length === 0
+  );
+  await page4.waitForTimeout(450);
+  check(
+    'Folder forwarded via event is remembered as last_vault',
+    (await page4.evaluate(() => window.__mock.settings.last_vault)) === '/mock/event-vault'
+  );
+
+  // CLI install result event surfaces as a toast.
+  await page4.evaluate(() =>
+    window.__mock.emit('cli-install-result', {
+      ok: true,
+      message: 'Installed ytt to /usr/local/bin/ytt',
+    })
+  );
+  await page4.waitForFunction(() =>
+    Array.from(document.querySelectorAll('.toast')).some((el) =>
+      el.textContent.includes('Installed ytt to /usr/local/bin/ytt')
+    )
+  );
+  check('cli-install-result event shows a toast', true);
+  check('No uncaught page errors (CLI event flow)', page4Errors.length === 0, page4Errors.join('\n'));
+  await context4.close();
 
   console.log(`\nAll ${results.length} checks passed. Screenshots in ${outDir}`);
   await browser.close();

@@ -33,13 +33,22 @@ export async function installMock(page, fixture) {
         defaultCss: t.defaultCss ?? (t.builtin ? t.css : null),
       }));
       const themeDirPath = fixture.themeDirPath || '/mock/config/themes';
+      const eventListeners = new Map();
       const mock = {
         files,
         dirs,
         calls,
         settings,
         themes,
+        initialFolder: fixture.initialFolder || null,
         pickFolder: fixture.pickFolder || null,
+        emit(event, payload) {
+          const set = eventListeners.get(event);
+          if (!set) return;
+          for (const handler of Array.from(set)) {
+            handler({ event, id: 1, payload });
+          }
+        },
       };
       window.__mock = mock;
 
@@ -301,6 +310,11 @@ export async function installMock(page, fixture) {
         async theme_dir_path() {
           return themeDirPath;
         },
+        async take_initial_folder() {
+          const folder = mock.initialFolder;
+          mock.initialFolder = null;
+          return folder;
+        },
         async scan_graph({ folders }) {
           calls.push({ cmd: 'scan_graph', folders });
           return scanGraph(folders || []);
@@ -315,6 +329,15 @@ export async function installMock(page, fixture) {
             return handlers[cmd](args);
           },
           convertFileSrc: (path) => `asset://localhost/${encodeURIComponent(path)}`,
+        },
+        event: {
+          listen: async (event, handler) => {
+            if (!eventListeners.has(event)) eventListeners.set(event, new Set());
+            eventListeners.get(event).add(handler);
+            return () => {
+              eventListeners.get(event)?.delete(handler);
+            };
+          },
         },
       };
     },

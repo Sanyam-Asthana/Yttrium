@@ -1,4 +1,4 @@
-import { invoke, convertFileSrc } from './tauri.js';
+import { invoke, convertFileSrc, listen } from './tauri.js';
 import { CmEditor } from './cm-editor.js';
 import { GraphView } from './graph.js';
 import { PdfViewer } from './pdf-viewer.js';
@@ -2016,7 +2016,20 @@ async function pickAndOpenVault() {
   }
 }
 
+function sameVaultPath(a, b) {
+  if (!a || !b) return false;
+  const norm = (p) => String(p).replace(/[\\/]+$/, '');
+  return norm(a) === norm(b);
+}
+
 async function openVault(folder) {
+  if (state.vaultPath && sameVaultPath(folder, state.vaultPath)) {
+    // Already open (e.g. `ytt .` from the same folder): keep tabs, refresh files.
+    state.settings.last_vault = folder;
+    saveSettingsSoon();
+    await refreshTree();
+    return;
+  }
   let tree;
   try {
     tree = await invoke('list_tree', { root: folder });
@@ -2274,6 +2287,23 @@ function bindEvents() {
   installSidebarResizer();
 }
 
+function setupNativeEventListeners() {
+  listen('open-folder', async (event) => {
+    const folder = event?.payload;
+    if (!folder || typeof folder !== 'string') return;
+    try {
+      await openVault(folder);
+      toast(`Opened ${vaultDisplayName()} from ytt`, 'info', 2500);
+    } catch (e) {
+      toast(e?.message || String(e), 'error');
+    }
+  }).catch((e) => console.warn('Could not subscribe to open-folder', e));
+  listen('cli-install-result', (event) => {
+    const payload = event?.payload || {};
+    toast(payload.message || 'CLI install finished', payload.ok === false ? 'error' : 'info', 6000);
+  }).catch((e) => console.warn('Could not subscribe to cli-install-result', e));
+}
+
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
@@ -2307,6 +2337,7 @@ async function init() {
   applySettingsToUI();
   applyZoom(state.settings.zoom, { persist: false });
   bindEvents();
+  setupNativeEventListeners();
   // Apply the persisted vim setting to the active editor state.
   state.editor.setVimEnabled(!!state.settings.vim_mode);
   state.settings.vim_mode = !!state.settings.vim_mode;
@@ -2317,19 +2348,37 @@ async function init() {
   syncMainVisibility();
   updateStatus();
 
-  if (state.settings.last_vault) {
-    try {
-      await openVault(state.settings.last_vault);
-    } catch (e) {
-      state.settings.last_vault = null;
-      saveSettingsSoon();
-      state.vaultPath = null;
-      renderTree();
-      syncMainVisibility();
-      updateStatus();
+  // A folder passed via `ytt` / `--open-folder` wins over the remembered vault.
+  let openedFromCli = false;
+  try {
+    const initialFolder = await invoke('take_initial_folder');
+    if (initialFolder) {
+      try {
+        await openVault(initialFolder);
+        openedFromCli = true;
+      } catch (e) {
+        toast(e?.message || String(e), 'error');
+      }
     }
-  } else {
-    renderEmptyState();
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+
+  if (!openedFromCli) {
+    if (state.settings.last_vault) {
+      try {
+        await openVault(state.settings.last_vault);
+      } catch (e) {
+        state.settings.last_vault = null;
+        saveSettingsSoon();
+        state.vaultPath = null;
+        renderTree();
+        syncMainVisibility();
+        updateStatus();
+      }
+    } else {
+      renderEmptyState();
+    }
   }
 }
 

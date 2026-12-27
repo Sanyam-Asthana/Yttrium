@@ -33,6 +33,16 @@ Yttrium is built locally (ad-hoc signed), so macOS will not quarantine it. If yo
 xattr -dr com.apple.quarantine /Applications/Yttrium.app
 ```
 
+The app bundle includes the `ytt` CLI at
+`Yttrium.app/Contents/Resources/ytt`. To put `ytt` on your `PATH`, use the menu
+**Yttrium → Install ytt Command-Line Tool…** (installs to `/usr/local/bin/ytt`,
+asking for administrator privileges on macOS), or from a checkout run:
+
+```sh
+./scripts/install-cli.sh          # system-wide (/usr/local/bin), sudo if needed
+./scripts/install-cli.sh --user   # or just for your user (~/.local/bin)
+```
+
 ### Linux
 
 Linux packages are built from the same codebase with Tauri 2. Install the Tauri
@@ -97,6 +107,10 @@ Linux notes:
   `Ctrl+E`, `Ctrl+K`, `Ctrl++`/`Ctrl+-`/`Ctrl+0` for zoom), and tooltips/hints
   show `Ctrl` instead of `⌘`. Links open with **Ctrl+click** (Meta/`⌘` does
   not apply on Linux).
+- The `.deb` and `.rpm` packages install the `ytt` CLI to `/usr/bin/ytt`. For
+  AppImage or source builds, run `./scripts/install-cli.sh` (or
+  `./scripts/install-cli.sh --user`) once to put `ytt` on your `PATH`, or set
+  `YTTRIUM_BIN` to the Yttrium binary path.
 - Yttrium uses `xdg-open` to open external links and non-markdown files with
   your default application.
 - On Wayland and X11 the UI runs in WebKitGTK; every theme is a separate `.css`
@@ -116,6 +130,35 @@ Linux notes:
 8. Toggle **Vim** in the sidebar footer if you want modal vim keybindings.
 
 The last folder you opened is remembered and reopened the next time you launch the app.
+
+## Opening folders from the terminal (`ytt`)
+
+`ytt` opens any folder in Yttrium straight from your shell:
+
+```sh
+ytt                 # open the current directory
+ytt ~/notes         # open a specific folder
+ytt ~/notes/wiki    # relative and absolute paths both work
+```
+
+- If Yttrium is not running, it launches the app with that folder open.
+- If Yttrium is already running, `ytt` forwards the folder to the existing
+  window (no second copy of the app is started), opens it there and brings the
+  window to the front. Running `ytt` on the already-open folder just refreshes
+  the file tree and keeps your tabs.
+- The folder becomes the remembered last folder, so the next normal launch
+  reopens it.
+- Works the same on macOS and Linux:
+  - **macOS:** `ytt` lives inside the app bundle at
+    `Yttrium.app/Contents/Resources/ytt`; use **Yttrium → Install ytt
+    Command-Line Tool…** or `scripts/install-cli.sh` to add it to `PATH` (or set
+    `YTTRIUM_APP` to the bundle path).
+  - **Linux:** bundled into the `.deb`/`.rpm` at `/usr/bin/ytt`, or install with
+    `scripts/install-cli.sh` for AppImage/source builds (or set `YTTRIUM_BIN` to
+    the binary path).
+- Run `ytt --help` for usage. Environment overrides: `YTTRIUM_APP` (macOS bundle
+  path), `YTTRIUM_BIN` (Linux binary path), `YTTRIUM_CLI_DIR` (destination used
+  by the in-app installer).
 
 ## Features
 
@@ -269,6 +312,7 @@ macOS, `Ctrl+` on Linux).
 - PDFs are rendered with a bundled PDF.js engine, so they do not need Preview, Evince or any external viewer.
 - The **Toolbar** toggle, **Vim** mode, active theme, zoom level and sidebar width are all remembered between launches.
 - Theme files live under `<config dir>/themes/` — back them up or copy a `.css` file to another machine to share a theme.
+- `ytt .` from inside a notes folder is the quickest way to open it; it reuses the already-running window (`ytt --help` shows options).
 
 ## Building, testing and contributing
 
