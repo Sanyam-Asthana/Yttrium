@@ -42,6 +42,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # generate_context! in Rust requires frontendDist (../dist) to exist,
+      # so build the frontend before running cargo test/build.
+      - name: Build frontend
+        run: npm run build
+
       - name: Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -50,21 +55,21 @@ jobs:
 
       - name: Collect artifacts
         run: |
-          mkdir -p dist
-          cp src-tauri/target/release/bundle/deb/*.deb dist/
-          cp src-tauri/target/release/bundle/rpm/*.rpm dist/
-          cp src-tauri/target/release/bundle/appimage/*.AppImage dist/
-          ls -la dist
+          mkdir -p artifacts
+          cp src-tauri/target/release/bundle/deb/*.deb artifacts/
+          cp src-tauri/target/release/bundle/rpm/*.rpm artifacts/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage artifacts/
+          ls -la artifacts
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux-artifacts
-          path: dist/*
+          path: artifacts/*
           if-no-files-found: error
 
   build-macos:
     name: Build macOS universal app
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -91,15 +96,15 @@ jobs:
 
       - name: Collect artifacts
         run: |
-          mkdir -p dist
+          mkdir -p artifacts
           find src-tauri/target/universal-apple-darwin/release/bundle \
-            -maxdepth 3 -type f -name '*.dmg' -exec cp {} dist/ \;
-          ls -la dist
+            -maxdepth 3 -type f -name '*.dmg' -exec cp {} artifacts/ \;
+          ls -la artifacts
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos-artifacts
-          path: dist/*
+          path: artifacts/*
           if-no-files-found: error
 
   release:
@@ -111,15 +116,15 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: artifacts
           merge-multiple: true
 
       - name: Add installer, icon and checksums
         run: |
-          cp scripts/install.sh dist/install.sh
-          chmod 755 dist/install.sh
-          cp src-tauri/icons/128x128@2x.png dist/icon.png
-          cd dist
+          cp scripts/install.sh artifacts/install.sh
+          chmod 755 artifacts/install.sh
+          cp src-tauri/icons/128x128@2x.png artifacts/icon.png
+          cd artifacts
           rm -f SHA256SUMS
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | sort | while IFS= read -r file; do
             sha256sum "$file"
@@ -133,4 +138,4 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Yttrium ${{ github.ref_name }}
           generate_release_notes: true
-          files: dist/*
+          files: artifacts/*

@@ -171,7 +171,9 @@ is arm64 only (3.8 MB `.app`); for other architectures use
   `tests/mock-tauri.js`, otherwise the UI suite will throw “Unknown mock command”.
 - Rust unit tests in `src-tauri/src/lib.rs` (6 tests) cover wikilink extraction,
   path normalization, folder filtering, link resolution and CLI `--open-folder`
-  argument parsing.
+  argument parsing. Run `npm run build` once before `cargo test` in a fresh
+  checkout: the Tauri `generate_context!` macro requires `dist/` to exist even
+  for unit tests.
 
 ## Backend (`src-tauri/src/lib.rs`)
 
@@ -773,20 +775,24 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
   group keyed by tag so duplicate runs don't race.
 - **`build-linux` (ubuntu-22.04):** installs WebKitGTK 4.1 / GTK build
   prerequisites (no OpenSSL needed), Node 20, Rust stable, caches Cargo, runs
-  `npm ci`, runs `cargo test --manifest-path src-tauri/Cargo.toml`, builds with
+  `npm ci`, builds the frontend (`npm run build` — required before `cargo test`
+  because Tauri's `generate_context!` checks that `frontendDist` (`../dist`)
+  exists), runs `cargo test --manifest-path src-tauri/Cargo.toml`, builds with
   `npx --yes "@tauri-apps/cli@^2" build --bundles deb,rpm,appimage`, and uploads
-  the three Linux bundles as the `linux-artifacts` artifact.
-- **`build-macos` (macos-14):** installs both `aarch64-apple-darwin` and
+  the three Linux bundles from `artifacts/` as the `linux-artifacts` artifact.
+- **`build-macos` (macos-15):** installs both `aarch64-apple-darwin` and
   `x86_64-apple-darwin` Rust targets, runs `npm ci`, builds with
   `--target universal-apple-darwin --bundles app,dmg` (`CI: true` avoids Finder
-  automation issues in `create-dmg`), and uploads the universal `.dmg` as
-  `macos-artifacts`.
+  automation issues in `create-dmg`), and uploads the universal `.dmg` from
+  `artifacts/` as `macos-artifacts`. (`macos-14` was retired by GitHub in Nov
+  2026; use `macos-15` or newer arm64 labels.)
 - **`release` (ubuntu-latest, after both builds):** merges artifacts into
-  `dist/`, copies `scripts/install.sh` and `src-tauri/icons/128x128@2x.png` as
-  `icon.png`, generates `SHA256SUMS` for every top-level file, and creates a
-  GitHub Release for the tag via `softprops/action-gh-release@v2` with all files
-  attached (`install.sh`, `SHA256SUMS`, `icon.png`, `.deb`, `.rpm`, `.AppImage`,
-  `.dmg`).
+  `artifacts/` (kept separate from the frontend `dist/` output so frontend files
+  are never attached to the release), copies `scripts/install.sh` and
+  `src-tauri/icons/128x128@2x.png` as `icon.png`, generates `SHA256SUMS` for
+  every top-level file, and creates a GitHub Release for the tag via
+  `softprops/action-gh-release@v2` with all files attached (`install.sh`,
+  `SHA256SUMS`, `icon.png`, `.deb`, `.rpm`, `.AppImage`, `.dmg`).
 - **Cutting a release:**
   1. Bump the version consistently in `package.json`, `src-tauri/Cargo.toml`
      (and `Cargo.lock` via `cargo check`), and `src-tauri/tauri.conf.json`.
