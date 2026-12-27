@@ -61,11 +61,18 @@ cp -R src-tauri/target/release/bundle/macos/Yttrium.app /Applications/
 The built app is at `src-tauri/target/release/bundle/macos/Yttrium.app`; you can
 also drag it into `Applications` in Finder.
 
-Yttrium is built locally (ad-hoc signed), so macOS will not quarantine it. If you move it to another Mac and see an “unidentified developer” warning, right-click the app → **Open**, or run:
+Yttrium is built locally and ad-hoc signed, so macOS will not quarantine a
+local build. If you download a `.dmg` from GitHub Releases manually and see an
+“unidentified developer” / unverified-app warning (the release is ad-hoc signed,
+not Apple-notarized), right-click the app → **Open** or allow it in **System
+Settings → Privacy & Security → Open Anyway**, or clear the download quarantine:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Yttrium.app
 ```
+
+The `install.sh` script and the in-app `ytt` installer clear the quarantine
+flag automatically.
 
 The app bundle includes the `ytt` CLI at
 `Yttrium.app/Contents/Resources/ytt`. To put `ytt` on your `PATH`, use the menu

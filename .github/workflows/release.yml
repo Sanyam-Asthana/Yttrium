@@ -106,6 +106,11 @@ jobs:
       - name: Build Yttrium.app and .dmg
         env:
           CI: true
+          # Ad-hoc sign the whole .app bundle (not just the Rust linker
+          # signature). Without a valid bundle signature, macOS Gatekeeper
+          # reports "Yttrium is damaged and can't be opened" for downloaded
+          # builds. Replace with a Developer ID + notarization for full trust.
+          APPLE_SIGNING_IDENTITY: "-"
         run: npx --yes "@tauri-apps/cli@^2" build --target ${{ matrix.target }} --bundles app,dmg
 
       - name: Collect artifacts

@@ -824,7 +824,11 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
     uploaded as `macos-artifacts-x64`.
   Each job installs its target via `dtolnay/rust-toolchain`, runs `npm ci`,
   builds with `--bundles app,dmg` (`CI: true` avoids Finder automation issues in
-  `create-dmg`), and uploads its `.dmg` from `artifacts/`. `fail-fast: false` so
+  `create-dmg`, and `APPLE_SIGNING_IDENTITY: "-"` makes Tauri codesign the whole
+  `.app` bundle ad-hoc — without it only the Rust binary has a linker signature
+  and macOS reports downloaded builds as “damaged and can’t be opened”; for full
+  Gatekeeper trust add a Developer ID certificate and notarization secrets
+  later), and uploads its `.dmg` from `artifacts/`. `fail-fast: false` so
   one architecture failing does not cancel the other. Separate builds keep each
   app ~4 MB instead of ~8.5 MB for a universal binary; `install.sh` picks the
   matching `aarch64`/`x64` DMG using `uname -m`. (`macos-14` was retired by
@@ -848,7 +852,9 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
      `tauri.conf.json`, not the tag text — `install.sh` discovers assets through
      the GitHub Releases API so the tag can be anything starting with `release`.
 - **Not yet done by CI:** macOS Developer ID signing/notarization (the app is
-  ad-hoc signed; `install.sh` clears the quarantine attribute on install),
+  ad-hoc signed as a complete bundle via `APPLE_SIGNING_IDENTITY="-"`;
+  `install.sh` clears the quarantine attribute on install, and manual DMG users
+  can use right-click Open / Open Anyway),
   Windows builds, and UI e2e in CI (Playwright's executable is currently
   hard-coded to macOS Helium in `tests/e2e.mjs`).
 
