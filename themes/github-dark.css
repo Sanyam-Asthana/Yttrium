@@ -25,4 +25,11 @@
   --selection-bg: rgba(56, 139, 253, 0.35);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   --mark-bg: rgba(187, 128, 9, 0.4);
+
+  /* Knowledge graph */
+  --graph-node-color: #2f81f7;
+  --graph-node-palette: #2f81f7, #3fb950, #f85149, #a371f7, #db6d28;
+  --graph-edge-color: #484f58;
+  --graph-edge-highlight-color: #2f81f7;
+  --graph-edge-width: 1.25px;
 }

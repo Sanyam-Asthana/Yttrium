@@ -29,7 +29,7 @@ case "${1:-}" in
     exit 0
     ;;
   --version)
-    echo "ytt (Yttrium CLI) 0.1.0"
+    echo "ytt (Yttrium CLI) 0.1.1"
     exit 0
     ;;
 esac

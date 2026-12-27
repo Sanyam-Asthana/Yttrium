@@ -287,9 +287,62 @@ fn seed_builtin_themes(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         if !path.exists() {
             fs::write(&path, theme.css)
                 .map_err(|e| format!("Could not write built-in theme {}: {e}", theme.id))?;
+        } else if let Some(block) = graph_vars_block(theme.css) {
+            ensure_graph_vars(&path, &block);
+        }
+    }
+
+    // Upgrade existing custom themes with graph variables if they predate them.
+    if let Some(default_block) = graph_vars_block(DEFAULT_THEME_CSS) {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let file_name = file_name.to_string_lossy();
+                if !file_name.ends_with(".css") {
+                    continue;
+                }
+                let id = file_name.strip_suffix(".css").unwrap_or("");
+                if id.is_empty() || !valid_theme_id(id) || is_builtin_theme(id) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_file() {
+                    ensure_graph_vars(&path, &default_block);
+                }
+            }
         }
     }
     Ok(dir)
+}
+
+/// Extracts the `/* Knowledge graph */` variable block from a built-in theme's
+/// CSS (everything from the marker to just before the closing `}`).
+fn graph_vars_block(css: &str) -> Option<String> {
+    let start = css.find("  /* Knowledge graph */")?;
+    let rest = &css[start..];
+    let end = rest.rfind('}')?;
+    let block = rest[..end].trim_end();
+    if block.contains("--graph-node-color") {
+        Some(block.to_string())
+    } else {
+        None
+    }
+}
+
+/// Older theme files created before graph variables existed are upgraded in
+/// place by appending the missing graph block (existing variables are kept).
+fn ensure_graph_vars(path: &Path, default_block: &str) {
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    if content.contains("--graph-node-color") {
+        return;
+    }
+    let mut updated = content.trim_end().to_string();
+    updated.push_str("\n\n:root {\n");
+    updated.push_str(default_block);
+    updated.push_str("\n}\n");
+    let _ = fs::write(path, updated);
 }
 
 fn read_theme_file(path: &Path, id: &str, builtin: bool) -> Result<ThemeFile, String> {
@@ -1185,6 +1238,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_themes_define_graph_variables() {
+        for theme in BUILTIN_THEMES {
+            let block = graph_vars_block(theme.css)
+                .unwrap_or_else(|| panic!("{} is missing graph variables", theme.id));
+            assert!(block.contains("--graph-node-color"));
+            assert!(block.contains("--graph-node-palette"));
+            assert!(block.contains("--graph-edge-color"));
+            assert!(block.contains("--graph-edge-highlight-color"));
+            assert!(block.contains("--graph-edge-width"));
+        }
+    }
 
     #[test]
     fn links_are_extracted() {

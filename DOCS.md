@@ -70,10 +70,10 @@ scripts/
   install-cli.sh           installs ytt into /usr/local/bin or ~/.local/bin
   install.sh               full Linux + macOS app installer (downloads a release, verifies SHA256SUMS)
 .github/workflows/
-  release.yml              tag-triggered release pipeline (Linux + universal macOS, assets, SHA256SUMS)
+  release.yml              tag-triggered release pipeline (Linux + macOS arm64/x64, assets, SHA256SUMS)
 tests/
   mock-tauri.js            in-browser mock of the Rust IPC layer + event bus (themes fixtures from themes/*.css)
-  e2e.mjs                  Playwright end-to-end test (168 checks, incl. Linux keybindings and CLI flows)
+  e2e.mjs                  Playwright end-to-end test (171 checks, incl. Linux keybindings, CLI flows, zoomed graph drag)
   install-sh.test.mjs      install.sh tests with a mock GitHub Releases API + fake OS tools (5 tests)
 SPEC.md                    original specification
 ```
@@ -111,10 +111,12 @@ The frontend receives every theme's CSS from the backend (`list_themes`) rather
 than fetching files from `dist/`.
 
 Release profile in `src-tauri/Cargo.toml`: `opt-level = "s"`, `lto = true`,
-`codegen-units = 1`, `panic = "abort"`, `strip = true`. The current macOS build
-is arm64 only (3.8 MB `.app`); for other architectures use
-`rustup target add x86_64-apple-darwin` and
-`cargo tauri build --target universal-apple-darwin`.
+`codegen-units = 1`, `panic = "abort"`, `strip = true`. A native macOS build is
+arm64 only (~3.9 MiB `.app`); the release workflow builds separate arm64 and
+x64 `.dmg`s (~4 MiB app each, ~2–3 MiB compressed DMG). If you need a single
+universal app locally, run `rustup target add x86_64-apple-darwin` and
+`cargo tauri build --target universal-apple-darwin` (roughly double the binary
+size since it contains both architectures).
 
 ### Tests
 
@@ -169,9 +171,9 @@ is arm64 only (3.8 MB `.app`); for other architectures use
   positions).
 - When adding a Rust command that the frontend invokes, add a matching handler to
   `tests/mock-tauri.js`, otherwise the UI suite will throw “Unknown mock command”.
-- Rust unit tests in `src-tauri/src/lib.rs` (6 tests) cover wikilink extraction,
-  path normalization, folder filtering, link resolution and CLI `--open-folder`
-  argument parsing. Run `npm run build` once before `cargo test` in a fresh
+- Rust unit tests in `src-tauri/src/lib.rs` (7 tests) cover wikilink extraction,
+  path normalization, folder filtering, link resolution, CLI `--open-folder`
+  argument parsing and that every built-in theme defines the graph variables. Run `npm run build` once before `cargo test` in a fresh
   checkout: the Tauri `generate_context!` macro requires `dist/` to exist even
   for unit tests.
 
@@ -628,12 +630,25 @@ space/`x` char between brackets with the toggled value using a normal transactio
 ### `src/graph.js` — `GraphView`
 
 - Plain `CanvasRenderingContext2D`, DPR scaled, sized to container via
-  `ResizeObserver`/window resize.
-- `setData({nodes, edges})`: dedupes edges, computes degrees and folder colours
-  (palette by top-level folder), preserves existing node positions by id, places
-  new nodes near positioned neighbours or on a golden-angle spiral, hops to new
-  positions map, cools `alpha = 1`, fits camera on first data/relayout, and only
-  runs the RAF loop while `visible`.
+  `ResizeObserver`/window resize. `resize()` uses `container.clientWidth`/
+  `clientHeight` (layout CSS pixels, *not* `getBoundingClientRect()`), because
+  `getBoundingClientRect()` includes the CSS interface zoom and would
+  double-scale the canvas.
+- `pointerPos(e)` maps viewport coordinates proportionally into the canvas'
+  logical space: `((clientX - rect.left) / rect.width) * width` (same for Y).
+  This normalizes for interface zoom/transforms so hit-testing, hover and
+  dragging stay aligned with the drawn nodes at any zoom level.
+- `setData({nodes, edges})`: dedupes edges, computes degrees, reads the current
+  theme, preserves existing node positions by id, places new nodes near
+  positioned neighbours or on a golden-angle spiral, hops to new positions map,
+  applies node colours (`updateNodeColors()`), cools `alpha = 1`, fits camera on
+  first data/relayout, and only runs the RAF loop while `visible`.
+- Node colouring: notes whose top-level folder is empty use
+  `theme.nodeColor` (`--graph-node-color`); named top-level folders are sorted
+  alphabetically and assigned `theme.nodePalette[i % len]`
+  (`--graph-node-palette`, a comma-separated colour list). `updateNodeColors()`
+  is called from `setData`, `setVisible`, and `refreshTheme` so theme changes
+  recolor existing nodes without a rescan.
 - Physics (`step()`): O(n²) repulsion (softened at long range), spring forces
   along edges (rest length 150), gravity to origin, velocity damping/cap; skips
   when `alpha < 0.004` unless dragging; dragging pins the node and re-heats.
@@ -645,10 +660,21 @@ space/`x` char between brackets with the toggled value using a normal transactio
   `moved` after 3px (click without movement opens node via `onOpenNode(id)`);
   background drag pans; hover highlights node + adjacent edges and dims others;
   tooltips/labels drawn in screen space with bg stroke for legibility; edges
-  drawn with arrowheads near targets.
-- `readTheme()` snapshots CSS variables (`--bg`, `--panel`, `--fg`, `--muted`,
-  `--border`, `--border-strong`, `--accent`, `--font` from `--font-family`);
-  `refreshTheme()` called by app when theme changes.
+  drawn with arrowheads near targets using `theme.edgeColor` and
+  `theme.edgeWidth` (hovered edges use `theme.edgeHighlight` and
+  `edgeWidth * 1.6`).
+- `readTheme()` snapshots CSS variables: chrome/UI colours (`--bg`, `--panel`,
+  `--fg`, `--muted`, `--border`, `--border-strong`, `--accent`,
+  `--font-family`) plus graph-specific variables:
+  - `--graph-node-color` (root-level/fallback node fill, default `--accent`)
+  - `--graph-node-palette` (comma-separated folder colours, default built-in
+    10-colour palette)
+  - `--graph-edge-color` (default `--border-strong`)
+  - `--graph-edge-highlight-color` (default `--accent`)
+  - `--graph-edge-width` (CSS length/number parsed with `parseFloat`, default
+    `1.25px`)
+  `refreshTheme()` is called by app when the theme changes; it re-reads the
+  variables, recolors nodes and redraws.
 - `relayout()` clears positions and refits; `resetView()` refits camera.
 - `setVisible(false)` stops the loop and clears drag/pan state.
 
@@ -714,6 +740,10 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
 - `html`, `body` and `#app` use `width/height: 100%` (not `vw`/`vh`) so
   `document.body.style.zoom` scales the whole interface (including fixed
   modals/menus) without overflow; zoom is applied in `app.js` (`applyZoom`).
+  Canvas-based code must not assume `getBoundingClientRect()` equals layout
+  pixels while zoomed — `GraphView` uses `clientWidth/clientHeight` for sizing
+  and proportional mapping in `pointerPos()` (see above); keep that pattern
+  when adding canvas interactions.
 - `[hidden] { display: none !important; }` is relied on heavily by JS toggles.
 - CodeMirror chrome (search panel, selection, panels, cursor) is themed via
   `EditorView.theme` in `cm-editor.js`; WYSIWYG styles live in
@@ -738,6 +768,11 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
   in `src/styles.css` and documentation still list variables separately — update
   all of these when adding a new variable: `themes/default.css`,
   `src/styles.css` fallbacks (plus component rules that consume it), and docs.
+  Graph styling variables (`--graph-node-color`, `--graph-node-palette`,
+  `--graph-edge-color`, `--graph-edge-highlight-color`, `--graph-edge-width`)
+  live in `themes/default.css` and every built-in preset theme (each preset
+  gets its own palette); custom themes inherit the graph fallbacks if they omit
+  them.
 - **Adding a built-in preset:**
   1. Create `themes/<id>.css` with a `:root { … }` block of variables (copy
      `themes/default.css` or another theme as a starting point).
@@ -780,12 +815,19 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
   exists), runs `cargo test --manifest-path src-tauri/Cargo.toml`, builds with
   `npx --yes "@tauri-apps/cli@^2" build --bundles deb,rpm,appimage`, and uploads
   the three Linux bundles from `artifacts/` as the `linux-artifacts` artifact.
-- **`build-macos` (macos-15):** installs both `aarch64-apple-darwin` and
-  `x86_64-apple-darwin` Rust targets, runs `npm ci`, builds with
-  `--target universal-apple-darwin --bundles app,dmg` (`CI: true` avoids Finder
-  automation issues in `create-dmg`), and uploads the universal `.dmg` from
-  `artifacts/` as `macos-artifacts`. (`macos-14` was retired by GitHub in Nov
-  2026; use `macos-15` or newer arm64 labels.)
+- **`build-macos` (matrix, separate native builds):**
+  - `macos-15` (arm64) → `--target aarch64-apple-darwin` → `Yttrium_<ver>_aarch64.dmg`
+    uploaded as `macos-artifacts-arm64`.
+  - `macos-15-intel` (x64) → `--target x86_64-apple-darwin` → `Yttrium_<ver>_x64.dmg`
+    uploaded as `macos-artifacts-x64`.
+  Each job installs its target via `dtolnay/rust-toolchain`, runs `npm ci`,
+  builds with `--bundles app,dmg` (`CI: true` avoids Finder automation issues in
+  `create-dmg`), and uploads its `.dmg` from `artifacts/`. `fail-fast: false` so
+  one architecture failing does not cancel the other. Separate native builds
+  keep each app ~4 MB instead of ~8.5 MB for a universal binary; `install.sh`
+  picks the matching `aarch64`/`x64` DMG using `uname -m`. (`macos-14` was
+  retired by GitHub in Nov 2026; `macos-15` is arm64 and `macos-15-intel` is
+  x64.)
 - **`release` (ubuntu-latest, after both builds):** merges artifacts into
   `artifacts/` (kept separate from the frontend `dist/` output so frontend files
   are never attached to the release), copies `scripts/install.sh` and
@@ -840,8 +882,8 @@ Bash installer for Linux and macOS (Windows unsupported). Typical flow:
      optional `icon.png` release asset to hicolor icons; runs
      `update-desktop-database` if present; warns if `~/.local/bin` is not on
      `PATH`.
-5. **macOS:** selects a `.dmg` matching architecture (`universal|arm64|aarch64`
-   on Apple Silicon; `universal|x86_64|x64|intel` on Intel; falls back to any
+5. **macOS:** selects a `.dmg` matching architecture (`aarch64|arm64|universal`
+   on Apple Silicon; `x64|x86_64|intel|universal` on Intel; falls back to any
    `.dmg`), downloads/verifies, mounts with `hdiutil -nobrowse -mountpoint`,
    copies `Yttrium.app` with `ditto` to `/Applications` (default, via `sudo` if
    needed) or `~/Applications` (`--user`), clears

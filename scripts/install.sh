@@ -4,7 +4,7 @@
 # Downloads a release from GitHub (or a local mirror via env overrides),
 # verifies its SHA256 checksum when SHA256SUMS is available, and installs:
 #   Linux: .deb (Debian/Ubuntu), .rpm (Fedora/RHEL/SUSE) or AppImage fallback
-#   macOS: universal Yttrium.app from the .dmg (+ the bundled ytt CLI)
+#   macOS: Yttrium.app from the .dmg for your Mac's architecture (+ bundled ytt CLI)
 #
 # Usage:
 #   install.sh [--version TAG] [--user | --system] [--format FORMAT]

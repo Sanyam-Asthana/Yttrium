@@ -68,8 +68,18 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS universal app
-    runs-on: macos-15
+    name: Build macOS app (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,30 +90,31 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: macos-${{ matrix.target }}
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build universal Yttrium.app and .dmg
+      - name: Build Yttrium.app and .dmg
         env:
           CI: true
-        run: npx --yes "@tauri-apps/cli@^2" build --target universal-apple-darwin --bundles app,dmg
+        run: npx --yes "@tauri-apps/cli@^2" build --target ${{ matrix.target }} --bundles app,dmg
 
       - name: Collect artifacts
         run: |
           mkdir -p artifacts
-          find src-tauri/target/universal-apple-darwin/release/bundle \
+          find src-tauri/target/${{ matrix.target }}/release/bundle \
             -maxdepth 3 -type f -name '*.dmg' -exec cp {} artifacts/ \;
           ls -la artifacts
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-artifacts
+          name: macos-artifacts-${{ matrix.arch }}
           path: artifacts/*
           if-no-files-found: error
 

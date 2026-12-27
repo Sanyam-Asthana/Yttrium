@@ -35,7 +35,8 @@ What it does:
   `dnf`/`zypper`; on any other distro (or with `--user`) it installs the
   AppImage into `~/.local/opt/yttrium/`, adds a `~/.local/bin/ytt` wrapper and a
   desktop entry/icon. `--format deb|rpm|appimage` overrides the choice.
-- **macOS:** downloads the universal `.dmg`, mounts it, installs
+- **macOS:** downloads the `.dmg` for your Mac's architecture (Apple Silicon or
+  Intel), mounts it, installs
   `Yttrium.app` to `/Applications` (or `~/Applications` with `--user`), clears
   the download quarantine flag, and installs the bundled `ytt` CLI to
   `/usr/local/bin/ytt` (or `~/.local/bin/ytt` with `--user`).
@@ -305,8 +306,23 @@ Themes are simply CSS variables on `:root`:
   --radius: 7px;
   --panel-padding: 12px;
   /* …plus hover/active/overlay, danger/success, code, selection, shadow vars */
+
+  /* Knowledge graph */
+  --graph-node-color: #c2410c;                  /* notes in the vault root / fallback */
+  --graph-node-palette: #c2410c, #0f766e, #7c3aed, #2563eb, #be123c,
+    #a16207, #0e7490, #4d7c0f, #9333ea, #b45309; /* one colour per top-level folder */
+  --graph-edge-color: #cdc7ba;                  /* link lines and arrowheads */
+  --graph-edge-highlight-color: #c2410c;        /* hovered node's links */
+  --graph-edge-width: 1.25px;                   /* link line thickness */
 }
 ```
+
+Graph node colours, edge colours and edge thickness are all theme variables —
+edit them in the Theme modal (or a theme `.css` file) to restyle the knowledge
+graph live. `--graph-node-palette` is a comma-separated list assigned to
+top-level folders in alphabetical order; notes directly in the vault root use
+`--graph-node-color`. Hovered edges use `--graph-edge-highlight-color` and are
+drawn 1.6× thicker.
 
 Use any file in your `themes/` folder (or the Default theme) as a starting point
 — every built-in theme defines the full set of colour variables, and
@@ -355,7 +371,8 @@ Developer documentation — architecture, build commands, tests and internals �
 
 The GitHub Actions workflow (`.github/workflows/release.yml`) runs **only when
 a tag starting with `release` is pushed** (for example `release-0.1.0`). It
-builds Linux `.deb`/`.rpm`/`.AppImage` bundles and a universal macOS `.dmg`,
+builds Linux `.deb`/`.rpm`/`.AppImage` bundles and separate Apple Silicon
+(`aarch64`) and Intel (`x64`) macOS `.dmg`s,
 generates `SHA256SUMS`, and publishes a GitHub Release with all artifacts plus
 `install.sh`. See [DOCS.md](DOCS.md#release-pipeline--installsh) for the full
 release checklist.

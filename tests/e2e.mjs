@@ -658,6 +658,98 @@ async function main() {
   check('Dragging a graph node moves it', Math.hypot(after.x - before.x, after.y - before.y) > 20, JSON.stringify({ before, after }));
   await page.screenshot({ path: `${outDir}/05-graph-dragged.png` });
 
+  // Hover and drag must still align with nodes when the interface is zoomed.
+  await page.keyboard.press('Meta+=');
+  await page.waitForFunction(() => document.body.style.zoom === '1.1');
+  await page.waitForTimeout(150);
+  const zoomBefore = await page.evaluate(() => {
+    const g = window.__yttriumDebug.state.graphView;
+    const node = g.nodes.find((n) => n.id === 'folder2/deep/third.md');
+    const s = g.worldToScreen(node.x, node.y);
+    const rect = document.getElementById('graph-canvas').getBoundingClientRect();
+    return {
+      x: node.x,
+      y: node.y,
+      sx: rect.left + (s.x / g.width) * rect.width,
+      sy: rect.top + (s.y / g.height) * rect.height,
+    };
+  });
+  await page.mouse.move(zoomBefore.sx, zoomBefore.sy);
+  await page.waitForTimeout(60);
+  const hoveredZoomed = await page.evaluate(
+    () => window.__yttriumDebug.state.graphView.hovered?.id || null
+  );
+  check(
+    'Hover aligns with the node at 110% zoom',
+    hoveredZoomed === 'folder2/deep/third.md',
+    String(hoveredZoomed)
+  );
+  await page.mouse.down();
+  await page.mouse.move(zoomBefore.sx + 60, zoomBefore.sy - 30, { steps: 6 });
+  await page.mouse.up();
+  const zoomAfter = await page.evaluate(() => {
+    const g = window.__yttriumDebug.state.graphView;
+    const node = g.nodes.find((n) => n.id === 'folder2/deep/third.md');
+    return { x: node.x, y: node.y };
+  });
+  check(
+    'Dragging a node works at 110% zoom',
+    Math.hypot(zoomAfter.x - zoomBefore.x, zoomAfter.y - zoomBefore.y) > 15,
+    JSON.stringify({ zoomBefore, zoomAfter })
+  );
+  await page.keyboard.press('Meta+0');
+  await page.waitForFunction(() => document.body.style.zoom === '1');
+
+  // Theme variables for graph node/edge colours and edge thickness.
+  const graphThemeResult = await page.evaluate(() => {
+    const g = window.__yttriumDebug.state.graphView;
+    const root = document.documentElement;
+    const before = {
+      nodeColor: g.theme.nodeColor,
+      edgeColor: g.theme.edgeColor,
+      edgeWidth: g.theme.edgeWidth,
+    };
+    root.style.setProperty('--graph-node-color', '#123456');
+    root.style.setProperty('--graph-node-palette', '#111111, #222222');
+    root.style.setProperty('--graph-edge-color', '#654321');
+    root.style.setProperty('--graph-edge-highlight-color', '#abcdef');
+    root.style.setProperty('--graph-edge-width', '3px');
+    g.refreshTheme();
+    const folderNode = g.nodes.find((n) => n.id === 'folder2/deep/third.md');
+    const rootNode = g.nodes.find((n) => n.id === 'index.md');
+    const after = {
+      nodeColor: g.theme.nodeColor,
+      edgeColor: g.theme.edgeColor,
+      edgeHighlight: g.theme.edgeHighlight,
+      edgeWidth: g.theme.edgeWidth,
+      folderNodeColor: folderNode?.color,
+      rootNodeColor: rootNode?.color,
+    };
+    for (const name of [
+      '--graph-node-color',
+      '--graph-node-palette',
+      '--graph-edge-color',
+      '--graph-edge-highlight-color',
+      '--graph-edge-width',
+    ]) {
+      root.style.removeProperty(name);
+    }
+    g.refreshTheme();
+    return { before, after };
+  });
+  check(
+    'Theme exposes graph node colours, edge colours and edge thickness',
+    graphThemeResult.before.nodeColor === '#c2410c' &&
+      graphThemeResult.before.edgeWidth === 1.25 &&
+      graphThemeResult.after.nodeColor === '#123456' &&
+      graphThemeResult.after.folderNodeColor === '#111111' &&
+      graphThemeResult.after.rootNodeColor === '#123456' &&
+      graphThemeResult.after.edgeColor === '#654321' &&
+      graphThemeResult.after.edgeHighlight === '#abcdef' &&
+      graphThemeResult.after.edgeWidth === 3,
+    JSON.stringify(graphThemeResult)
+  );
+
   // Subfolder scope
   await page.evaluate(() => { window.__mock.calls.length = 0; });
   const subRow = await page.$('.scope-list .scope-row:has-text("sub")');
@@ -733,7 +825,12 @@ async function main() {
   await page.waitForSelector('#modal-overlay:not([hidden])');
   check('Theme modal defaults to Default theme', (await page.inputValue('#theme-select')) === 'default');
   check('Theme CSS editor is editable for built-in themes too', await page.$eval('.theme-textarea', (el) => !el.readOnly));
-  check('Theme modal shows current theme CSS', (await page.inputValue('.theme-textarea')).includes('--accent: #c2410c;'));
+  check(
+    'Theme modal shows current theme CSS (including graph variables)',
+    (await page.inputValue('.theme-textarea')).includes('--accent: #c2410c;') &&
+      (await page.inputValue('.theme-textarea')).includes('--graph-edge-width: 1.25px;') &&
+      (await page.inputValue('.theme-textarea')).includes('--graph-node-color: #c2410c;')
+  );
   check('Theme modal shows themes folder path', (await page.textContent('.theme-path')).includes('/mock/config/themes'));
   check(
     'Theme dropdown groups built-in themes',

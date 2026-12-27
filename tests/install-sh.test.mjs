@@ -51,7 +51,7 @@ async function startReleaseServer() {
     'Yttrium_0.1.0_amd64.deb': Buffer.from(fakeDeb),
     'Yttrium-0.1.0-1.x86_64.rpm': Buffer.from(fakeRpm),
     'Yttrium_0.1.0_amd64.AppImage': Buffer.from(fakeAppImage),
-    'Yttrium_0.1.0_universal.dmg': Buffer.from(fakeDmg),
+    'Yttrium_0.1.0_aarch64.dmg': Buffer.from(fakeDmg),
     'icon.png': iconPng,
   };
   let server;

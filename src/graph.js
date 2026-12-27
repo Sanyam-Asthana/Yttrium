@@ -72,6 +72,14 @@ export class GraphView {
   readTheme() {
     const cs = getComputedStyle(document.documentElement);
     const get = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
+    const accent = get('--accent', '#c2410c');
+    const borderStrong = get('--border-strong', '#cdc7ba');
+    const paletteRaw = get('--graph-node-palette', '');
+    const palette = paletteRaw
+      .split(',')
+      .map((color) => color.trim())
+      .filter(Boolean);
+    const edgeWidthRaw = parseFloat(get('--graph-edge-width', '1.25'));
     return {
       bg: get('--bg', '#fbfaf7'),
       panel: get('--bg-panel', '#f3f1eb'),
@@ -80,14 +88,20 @@ export class GraphView {
       muted: get('--fg-muted', '#757067'),
       faint: get('--fg-faint', '#a49e93'),
       border: get('--border', '#e2ded4'),
-      borderStrong: get('--border-strong', '#cdc7ba'),
-      accent: get('--accent', '#c2410c'),
+      borderStrong,
+      accent,
       font: get('--font-family', 'sans-serif'),
+      nodeColor: get('--graph-node-color', accent),
+      nodePalette: palette.length ? palette : FOLDER_PALETTE,
+      edgeColor: get('--graph-edge-color', borderStrong),
+      edgeHighlight: get('--graph-edge-highlight-color', accent),
+      edgeWidth: Number.isFinite(edgeWidthRaw) && edgeWidthRaw > 0 ? edgeWidthRaw : 1.25,
     };
   }
 
   refreshTheme() {
     this.theme = this.readTheme();
+    this.updateNodeColors();
     this.draw();
   }
 
@@ -95,12 +109,41 @@ export class GraphView {
     this.visible = visible;
     if (visible) {
       this.theme = this.readTheme();
+      this.updateNodeColors();
       this.resize();
       this.startLoop();
     } else {
       this.stopLoop();
       this.dragging = null;
       this.panning = null;
+    }
+  }
+
+  updateNodeColors() {
+    if (!this.nodes.length) return;
+    const folders = [];
+    for (const n of this.nodes) {
+      const folder = topFolder(n.folder || '');
+      if (!folders.includes(folder)) folders.push(folder);
+    }
+    folders.sort();
+    const palette =
+      this.theme.nodePalette && this.theme.nodePalette.length
+        ? this.theme.nodePalette
+        : FOLDER_PALETTE;
+    const fallbackColor = this.theme.nodeColor || palette[0];
+    const folderColor = new Map();
+    let paletteIndex = 0;
+    for (const folder of folders) {
+      if (!folder) {
+        folderColor.set('', fallbackColor);
+      } else {
+        folderColor.set(folder, palette[paletteIndex % palette.length]);
+        paletteIndex++;
+      }
+    }
+    for (const n of this.nodes) {
+      n.color = folderColor.get(topFolder(n.folder || '')) || fallbackColor;
     }
   }
 
@@ -127,9 +170,10 @@ export class GraphView {
 
   resize() {
     if (!this.container) return;
-    const rect = this.container.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
+    // Use layout (unzoomed) CSS pixels. getBoundingClientRect() includes CSS
+    // body zoom, which would double-scale the canvas and break pointer math.
+    const w = Math.max(1, Math.floor(this.container.clientWidth || 1));
+    const h = Math.max(1, Math.floor(this.container.clientHeight || 1));
     this.dpr = window.devicePixelRatio || 1;
     this.width = w;
     this.height = h;
@@ -168,17 +212,8 @@ export class GraphView {
       adj.get(e.target).add(e.source);
     }
 
-    // Assign colors by top-level folder.
-    const folders = [];
-    for (const n of rawNodes) {
-      const folder = topFolder(n.folder || '');
-      if (!folders.includes(folder)) folders.push(folder);
-    }
-    folders.sort();
-    const folderColor = new Map();
-    folders.forEach((f, i) => {
-      folderColor.set(f, FOLDER_PALETTE[i % FOLDER_PALETTE.length]);
-    });
+    const theme = this.readTheme();
+    this.theme = theme;
 
     const count = rawNodes.length;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
@@ -204,7 +239,7 @@ export class GraphView {
         vy: newPos.vy,
         degree: deg,
         radius: 7 + Math.min(11, deg * 1.7),
-        color: folderColor.get(topFolder(n.folder || '')) || FOLDER_PALETTE[0],
+        color: theme.nodeColor,
       };
     });
 
@@ -230,6 +265,7 @@ export class GraphView {
     this.nodeById = byId;
     this.adj = adj;
     this.degree = degree;
+    this.updateNodeColors();
     this.alpha = 1;
     this.hovered = null;
     this.dragging = null;
@@ -303,7 +339,15 @@ export class GraphView {
 
   pointerPos(e) {
     const rect = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    // Map viewport coordinates into the canvas' logical CSS coordinate space.
+    // Using the rect size normalizes for interface zoom/transforms so hover and
+    // drag hit-testing stay aligned with what is drawn.
+    const rectW = rect.width || this.width || 1;
+    const rectH = rect.height || this.height || 1;
+    return {
+      x: ((e.clientX - rect.left) / rectW) * this.width,
+      y: ((e.clientY - rect.top) / rectH) * this.height,
+    };
   }
 
   hitTest(sx, sy) {
@@ -538,6 +582,8 @@ export class GraphView {
 
     const hoveredId = this.hovered ? this.hovered.id : null;
     const neighbourIds = hoveredId ? this.adj.get(hoveredId) || new Set() : null;
+    const edgeWidth = theme.edgeWidth || 1.25;
+    const hoverEdgeWidth = edgeWidth * 1.6;
 
     // Edges
     for (const e of this.edges) {
@@ -550,9 +596,9 @@ export class GraphView {
       ctx.beginPath();
       ctx.moveTo(sa.x, sa.y);
       ctx.lineTo(sb.x, sb.y);
-      ctx.strokeStyle = isHot ? theme.accent : theme.borderStrong;
+      ctx.strokeStyle = isHot ? theme.edgeHighlight : theme.edgeColor;
       ctx.globalAlpha = isHot ? 0.9 : hoveredId ? 0.35 : 0.7;
-      ctx.lineWidth = isHot ? 2 : 1.2;
+      ctx.lineWidth = isHot ? hoverEdgeWidth : edgeWidth;
       ctx.stroke();
 
       // Arrowhead near target node.
@@ -565,13 +611,14 @@ export class GraphView {
         const uy = dy / dist;
         const tipX = sb.x - ux * r;
         const tipY = sb.y - uy * r;
-        const size = Math.max(4, 5.5 * Math.min(1.3, this.camera.zoom));
+        const size =
+          Math.max(4, (4 + edgeWidth * 1.5) * Math.min(1.3, this.camera.zoom));
         ctx.beginPath();
         ctx.moveTo(tipX, tipY);
         ctx.lineTo(tipX - ux * size - uy * size * 0.55, tipY - uy * size + ux * size * 0.55);
         ctx.lineTo(tipX - ux * size + uy * size * 0.55, tipY - uy * size - ux * size * 0.55);
         ctx.closePath();
-        ctx.fillStyle = isHot ? theme.accent : theme.borderStrong;
+        ctx.fillStyle = isHot ? theme.edgeHighlight : theme.edgeColor;
         ctx.fill();
       }
     }
