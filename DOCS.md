@@ -815,19 +815,21 @@ Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
   exists), runs `cargo test --manifest-path src-tauri/Cargo.toml`, builds with
   `npx --yes "@tauri-apps/cli@^2" build --bundles deb,rpm,appimage`, and uploads
   the three Linux bundles from `artifacts/` as the `linux-artifacts` artifact.
-- **`build-macos` (matrix, separate native builds):**
-  - `macos-15` (arm64) → `--target aarch64-apple-darwin` → `Yttrium_<ver>_aarch64.dmg`
-    uploaded as `macos-artifacts-arm64`.
-  - `macos-15-intel` (x64) → `--target x86_64-apple-darwin` → `Yttrium_<ver>_x64.dmg`
+- **`build-macos` (matrix, separate per-architecture builds):**
+  - `macos-15-intel` → `--target aarch64-apple-darwin` → `Yttrium_<ver>_aarch64.dmg`
+    uploaded as `macos-artifacts-arm64` (cross-compiled on the Intel runner;
+    the free `macos-15` arm64 runner queue has been unreliable and cancels jobs
+    before they start — Intel macOS cross-compiles arm64 with Apple's clang).
+  - `macos-15-intel` → `--target x86_64-apple-darwin` → `Yttrium_<ver>_x64.dmg`
     uploaded as `macos-artifacts-x64`.
   Each job installs its target via `dtolnay/rust-toolchain`, runs `npm ci`,
   builds with `--bundles app,dmg` (`CI: true` avoids Finder automation issues in
   `create-dmg`), and uploads its `.dmg` from `artifacts/`. `fail-fast: false` so
-  one architecture failing does not cancel the other. Separate native builds
-  keep each app ~4 MB instead of ~8.5 MB for a universal binary; `install.sh`
-  picks the matching `aarch64`/`x64` DMG using `uname -m`. (`macos-14` was
-  retired by GitHub in Nov 2026; `macos-15` is arm64 and `macos-15-intel` is
-  x64.)
+  one architecture failing does not cancel the other. Separate builds keep each
+  app ~4 MB instead of ~8.5 MB for a universal binary; `install.sh` picks the
+  matching `aarch64`/`x64` DMG using `uname -m`. (`macos-14` was retired by
+  GitHub in Nov 2026; if the arm64 runner pool recovers, the arm64 job can be
+  moved back to `macos-15` for native compilation.)
 - **`release` (ubuntu-latest, after both builds):** merges artifacts into
   `artifacts/` (kept separate from the frontend `dist/` output so frontend files
   are never attached to the release), copies `scripts/install.sh` and
