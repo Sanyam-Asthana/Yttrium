@@ -1,0 +1,28 @@
+/* Gruvbox Light — retro groove warm light palette. */
+:root {
+  --bg: #fbf1c7;
+  --bg-panel: #f2e5bc;
+  --bg-elevated: #fff9de;
+  --bg-hover: #ebdbb2;
+  --bg-active: #d5c4a1;
+  --bg-overlay: rgba(60, 56, 54, 0.3);
+  --border: #d5c4a1;
+  --border-strong: #bdae93;
+
+  --fg: #3c3836;
+  --fg-muted: #665c54;
+  --fg-faint: #928374;
+  --fg-on-accent: #282828;
+
+  --accent: #af3a03;
+  --accent-hover: #8f3003;
+  --accent-soft: rgba(175, 58, 3, 0.12);
+  --danger: #9d0006;
+  --success: #79740e;
+
+  --code-bg: #f2e5bc;
+  --code-border: #d5c4a1;
+  --selection-bg: rgba(175, 58, 3, 0.2);
+  --shadow: 0 8px 28px rgba(60, 56, 54, 0.2);
+  --mark-bg: rgba(215, 153, 33, 0.28);
+}

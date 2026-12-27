@@ -1,0 +1,28 @@
+/* One Dark — Atom's familiar dark palette. */
+:root {
+  --bg: #282c34;
+  --bg-panel: #21252b;
+  --bg-elevated: #2c313a;
+  --bg-hover: #353b45;
+  --bg-active: #3e4451;
+  --bg-overlay: rgba(16, 18, 22, 0.65);
+  --border: #3b4048;
+  --border-strong: #4b5263;
+
+  --fg: #c8cdd6;
+  --fg-muted: #8b93a1;
+  --fg-faint: #5c6370;
+  --fg-on-accent: #1e222a;
+
+  --accent: #61afef;
+  --accent-hover: #7fc0f5;
+  --accent-soft: rgba(97, 175, 239, 0.18);
+  --danger: #e06c75;
+  --success: #98c379;
+
+  --code-bg: #21252b;
+  --code-border: #3b4048;
+  --selection-bg: rgba(97, 175, 239, 0.28);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --mark-bg: rgba(229, 192, 123, 0.3);
+}

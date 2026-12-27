@@ -6,63 +6,20 @@ use tauri::menu::{MenuBuilder, SubmenuBuilder};
 use tauri::Manager;
 use walkdir::WalkDir;
 
-pub const DEFAULT_THEME_CSS: &str = r#"/* Yttrium theme — edit any of these variables to customize the look. */
-:root {
-  /* Surfaces */
-  --bg: #fbfaf7;
-  --bg-panel: #f3f1eb;
-  --bg-elevated: #ffffff;
-  --bg-hover: #eae7de;
-  --bg-active: #e0dcd0;
-  --bg-overlay: rgba(28, 25, 23, 0.32);
-  --border: #e2ded4;
-  --border-strong: #cdc7ba;
-
-  /* Text */
-  --fg: #24221f;
-  --fg-muted: #757067;
-  --fg-faint: #a49e93;
-  --fg-on-accent: #ffffff;
-
-  /* Accent */
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-soft: rgba(194, 65, 12, 0.12);
-  --danger: #b91c1c;
-  --success: #15803d;
-
-  /* Typography */
-  --font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --mono-font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
-  --font-size: 13px;
-  --editor-font-size: 16px;
-  --editor-line-height: 1.7;
-  --line-height: 1.5;
-
-  /* Layout & spacing */
-  --sidebar-width: 256px;
-  --tab-height: 38px;
-  --status-height: 26px;
-  --radius: 7px;
-  --panel-padding: 12px;
-  --editor-max-width: 780px;
-  --editor-padding: 56px;
-  --editor-padding-top: 40px;
-
-  /* Code & selection */
-  --code-bg: #efede6;
-  --code-border: #e2ded4;
-  --selection-bg: rgba(194, 65, 12, 0.2);
-  --shadow: 0 8px 28px rgba(28, 25, 23, 0.14);
-  --mark-bg: rgba(250, 204, 21, 0.35);
-}
-"#;
+/// The default theme is kept as a standalone CSS file at `themes/default.css`
+/// so the files shipped to the frontend and the seed used by the backend never
+/// drift apart.
+pub const DEFAULT_THEME_CSS: &str = include_str!("../../themes/default.css");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub last_vault: Option<String>,
     pub vim_mode: bool,
+    /// Whether the markdown formatting toolbar is visible.
+    pub show_toolbar: bool,
+    /// Built-in theme id (e.g. "default", "github-dark") or "custom".
+    pub theme: String,
     /// Empty vector means the whole vault (including all subfolders).
     pub graph_folders: Vec<String>,
     pub sidebar_width: Option<u32>,
@@ -73,6 +30,8 @@ impl Default for Settings {
         Self {
             last_vault: None,
             vim_mode: true,
+            show_toolbar: true,
+            theme: "default".to_string(),
             graph_folders: Vec::new(),
             sidebar_width: None,
         }

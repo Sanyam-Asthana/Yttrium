@@ -1,0 +1,28 @@
+/* Solarized Dark — Ethan Schoonover's precision dark palette. */
+:root {
+  --bg: #002b36;
+  --bg-panel: #073642;
+  --bg-elevated: #0b3d4a;
+  --bg-hover: #0d4655;
+  --bg-active: #155062;
+  --bg-overlay: rgba(0, 15, 20, 0.65);
+  --border: #0d4655;
+  --border-strong: #586e75;
+
+  --fg: #eee8d5;
+  --fg-muted: #93a1a1;
+  --fg-faint: #657b83;
+  --fg-on-accent: #002b36;
+
+  --accent: #268bd2;
+  --accent-hover: #3aa0e8;
+  --accent-soft: rgba(38, 139, 210, 0.22);
+  --danger: #dc322f;
+  --success: #859900;
+
+  --code-bg: #073642;
+  --code-border: #0d4655;
+  --selection-bg: rgba(38, 139, 210, 0.32);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --mark-bg: rgba(181, 137, 0, 0.35);
+}

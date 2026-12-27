@@ -1,0 +1,28 @@
+/* Solarized Light — Ethan Schoonover's precision light palette. */
+:root {
+  --bg: #fdf6e3;
+  --bg-panel: #eee8d5;
+  --bg-elevated: #fffbf0;
+  --bg-hover: #e6dfc8;
+  --bg-active: #ddd6c1;
+  --bg-overlay: rgba(0, 43, 54, 0.28);
+  --border: #ded8c4;
+  --border-strong: #c9c2ac;
+
+  --fg: #073642;
+  --fg-muted: #586e75;
+  --fg-faint: #93a1a1;
+  --fg-on-accent: #fdf6e3;
+
+  --accent: #268bd2;
+  --accent-hover: #1f6fb0;
+  --accent-soft: rgba(38, 139, 210, 0.14);
+  --danger: #dc322f;
+  --success: #859900;
+
+  --code-bg: #eee8d5;
+  --code-border: #ded8c4;
+  --selection-bg: rgba(38, 139, 210, 0.22);
+  --shadow: 0 8px 28px rgba(7, 54, 66, 0.18);
+  --mark-bg: rgba(181, 137, 0, 0.28);
+}

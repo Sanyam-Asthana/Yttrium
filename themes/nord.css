@@ -1,0 +1,28 @@
+/* Nord — arctic, north-bluish colour palette. */
+:root {
+  --bg: #2e3440;
+  --bg-panel: #272c36;
+  --bg-elevated: #3b4252;
+  --bg-hover: #434c5e;
+  --bg-active: #4c566a;
+  --bg-overlay: rgba(20, 24, 30, 0.6);
+  --border: #434c5e;
+  --border-strong: #4c566a;
+
+  --fg: #eceff4;
+  --fg-muted: #d8dee9;
+  --fg-faint: #7b88a1;
+  --fg-on-accent: #2e3440;
+
+  --accent: #88c0d0;
+  --accent-hover: #8fbcbb;
+  --accent-soft: rgba(136, 192, 208, 0.18);
+  --danger: #bf616a;
+  --success: #a3be8c;
+
+  --code-bg: #272c36;
+  --code-border: #434c5e;
+  --selection-bg: rgba(136, 192, 208, 0.3);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --mark-bg: rgba(235, 203, 139, 0.35);
+}

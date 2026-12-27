@@ -1,45 +1,10 @@
 // In-browser mock of the Rust backend used by the Playwright UI test harness.
 // Passed to page.addInitScript, serialized with a fixture object.
 
-export const DEFAULT_THEME = `:root {
-  --bg: #fbfaf7;
-  --bg-panel: #f3f1eb;
-  --bg-elevated: #ffffff;
-  --bg-hover: #eae7de;
-  --bg-active: #e0dcd0;
-  --bg-overlay: rgba(28, 25, 23, 0.32);
-  --border: #e2ded4;
-  --border-strong: #cdc7ba;
-  --fg: #24221f;
-  --fg-muted: #757067;
-  --fg-faint: #a49e93;
-  --fg-on-accent: #ffffff;
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-soft: rgba(194, 65, 12, 0.12);
-  --danger: #b91c1c;
-  --success: #15803d;
-  --font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --mono-font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
-  --font-size: 13px;
-  --editor-font-size: 16px;
-  --editor-line-height: 1.7;
-  --line-height: 1.5;
-  --sidebar-width: 256px;
-  --tab-height: 38px;
-  --status-height: 26px;
-  --radius: 7px;
-  --panel-padding: 12px;
-  --editor-max-width: 780px;
-  --editor-padding: 56px;
-  --editor-padding-top: 40px;
-  --code-bg: #efede6;
-  --code-border: #e2ded4;
-  --selection-bg: rgba(194, 65, 12, 0.2);
-  --shadow: 0 8px 28px rgba(28, 25, 23, 0.14);
-  --mark-bg: rgba(250, 204, 21, 0.35);
-}
-`;
+import fs from 'node:fs';
+
+// Read the single source of truth for the default theme CSS.
+export const DEFAULT_THEME = fs.readFileSync(new URL('../themes/default.css', import.meta.url), 'utf8');
 
 export async function installMock(page, fixture) {
   await page.addInitScript(
@@ -51,6 +16,8 @@ export async function installMock(page, fixture) {
       const settings = fixture.settings || {
         last_vault: fixture.vaultPath || null,
         vim_mode: true,
+        show_toolbar: true,
+        theme: 'default',
         graph_folders: [],
         sidebar_width: null,
       };

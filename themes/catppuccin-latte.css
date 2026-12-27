@@ -1,0 +1,28 @@
+/* Catppuccin Latte — the lightest Catppuccin flavour. */
+:root {
+  --bg: #eff1f5;
+  --bg-panel: #e6e9ef;
+  --bg-elevated: #ffffff;
+  --bg-hover: #dce0e8;
+  --bg-active: #ccd0da;
+  --bg-overlay: rgba(76, 79, 105, 0.32);
+  --border: #ccd0da;
+  --border-strong: #bcc0cc;
+
+  --fg: #4c4f69;
+  --fg-muted: #6c6f85;
+  --fg-faint: #9ca0b0;
+  --fg-on-accent: #ffffff;
+
+  --accent: #8839ef;
+  --accent-hover: #7287fd;
+  --accent-soft: rgba(136, 57, 239, 0.12);
+  --danger: #d20f39;
+  --success: #40a02b;
+
+  --code-bg: #e6e9ef;
+  --code-border: #ccd0da;
+  --selection-bg: rgba(136, 57, 239, 0.2);
+  --shadow: 0 8px 28px rgba(76, 79, 105, 0.18);
+  --mark-bg: rgba(223, 142, 29, 0.25);
+}

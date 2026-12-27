@@ -1,0 +1,28 @@
+/* Tokyo Night — clean, deep blue dark palette. */
+:root {
+  --bg: #1a1b26;
+  --bg-panel: #16161e;
+  --bg-elevated: #24283b;
+  --bg-hover: #292e42;
+  --bg-active: #343b58;
+  --bg-overlay: rgba(10, 11, 16, 0.65);
+  --border: #2f334d;
+  --border-strong: #3b4261;
+
+  --fg: #c0caf5;
+  --fg-muted: #9aa5ce;
+  --fg-faint: #565f89;
+  --fg-on-accent: #1a1b26;
+
+  --accent: #7aa2f7;
+  --accent-hover: #89ddff;
+  --accent-soft: rgba(122, 162, 247, 0.18);
+  --danger: #f7768e;
+  --success: #9ece6a;
+
+  --code-bg: #16161e;
+  --code-border: #2f334d;
+  --selection-bg: rgba(122, 162, 247, 0.28);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --mark-bg: rgba(224, 175, 104, 0.3);
+}

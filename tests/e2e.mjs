@@ -117,7 +117,14 @@ const fixture = {
     'sub/paper.pdf': '%PDF-1.4 mock',
   },
   dirs: ['sub', 'folder2', 'folder2/deep', 'emptyfolder'],
-  settings: { last_vault: '/mock/vault', vim_mode: true, graph_folders: [], sidebar_width: null },
+  settings: {
+    last_vault: '/mock/vault',
+    vim_mode: true,
+    show_toolbar: true,
+    theme: 'default',
+    graph_folders: [],
+    sidebar_width: null,
+  },
   theme: DEFAULT_THEME,
 };
 
@@ -190,6 +197,19 @@ async function main() {
   const strong = await page.$('.cm-strong');
   check('Bold text decorated', strong !== null);
   await page.screenshot({ path: `${outDir}/01-editor-live-preview.png` });
+
+  // Toolbar show/hide toggle in the lower sidebar panel
+  check('Markdown toolbar visible by default', await page.$eval('#toolbar', (el) => !el.hidden));
+  check('Toolbar toggle defaults to ON', (await page.textContent('#toolbar-toggle-state')) === 'ON');
+  await page.click('#toolbar-toggle');
+  check('Toolbar toggle hides the markdown toolbar', await page.$eval('#toolbar', (el) => el.hidden));
+  check('Toolbar toggle shows OFF', (await page.textContent('#toolbar-toggle-state')) === 'OFF');
+  await page.waitForTimeout(450);
+  check('Toolbar visibility persisted in settings', (await page.evaluate(() => window.__mock.settings.show_toolbar)) === false);
+  await page.click('#toolbar-toggle');
+  await page.waitForTimeout(100);
+  check('Toolbar toggle shows the toolbar again', await page.$eval('#toolbar', (el) => !el.hidden));
+  check('Toolbar toggle shows ON again', (await page.textContent('#toolbar-toggle-state')) === 'ON');
 
   // Toggle task checkbox
   await page.click('.cm-task-checkbox');
@@ -497,29 +517,87 @@ async function main() {
   check('Clicking PDF wikilink opens the PDF tab', (await page.textContent('.pdf-toolbar .pdf-name')) === 'sub/paper.pdf');
 
   // ------------------------------------------------------------------
-  // Theme customization
+  // Theme selection: built-in themes (separate CSS files) & custom CSS
   // ------------------------------------------------------------------
+  const cssVar = (name) =>
+    page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
-  const themeText = await page.inputValue('.theme-textarea');
-  check('Theme modal shows current theme CSS', themeText.includes('--accent: #c2410c;'));
-  const editedTheme = themeText.replace('--accent: #c2410c;', '--accent: #2563eb;');
-  await page.fill('.theme-textarea', editedTheme);
+  check('Theme modal defaults to Default theme', (await page.inputValue('#theme-select')) === 'default');
+  check('Preset theme CSS is read-only in the editor', await page.$eval('.theme-textarea', (el) => el.readOnly));
+  const defaultThemeText = await page.inputValue('.theme-textarea');
+  check('Theme modal shows current theme CSS', defaultThemeText.includes('--accent: #c2410c;'));
+  // Select GitHub Dark (preview applies immediately)
+  await page.selectOption('#theme-select', 'github-dark');
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#2f81f7');
+  check('Selecting GitHub Dark previews its CSS file', (await cssVar('--bg')) === '#0d1117');
+  check('GitHub Dark CSS shown read-only', await page.$eval('.theme-textarea', (el) => el.readOnly && el.value.includes('#0d1117')));
   await page.screenshot({ path: `${outDir}/07-theme-modal.png` });
   await page.click('#modal-confirm');
   await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
-  const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
-  check('Saved theme applies immediately', accent === '#2563eb', accent);
-  check('Theme saved through backend', (await page.evaluate(() => window.__mock.theme)).includes('--accent: #2563eb;'));
-  // Reset theme
+  check('Saved preset theme applies immediately', (await cssVar('--accent')) === '#2f81f7');
+  await page.waitForTimeout(450);
+  check('Theme selection persisted in settings', (await page.evaluate(() => window.__mock.settings.theme)) === 'github-dark');
+
+  // Preview another theme and cancel -> original restored
   await page.click('#theme-btn');
   await page.waitForSelector('#modal-overlay:not([hidden])');
-  await page.click('#modal-extra');
-  await page.waitForTimeout(150);
-  const resetAccent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
-  check('Reset to default restores theme', resetAccent === '#c2410c', resetAccent);
+  check('Theme modal reopens with active preset selected', (await page.inputValue('#theme-select')) === 'github-dark');
+  await page.selectOption('#theme-select', 'monokai');
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#fd971f');
   await page.click('#modal-cancel');
   await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  check('Cancelling theme preview restores previous theme', (await cssVar('--accent')) === '#2f81f7');
+
+  // Copy GitHub Dark to Custom CSS and edit it
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.click('#theme-copy-custom');
+  await page.waitForFunction(() => document.getElementById('theme-select').value === 'custom');
+  check('Copy to Custom CSS makes the textarea editable', await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('--accent: #2f81f7;')));
+  const editedCustom = (await page.inputValue('.theme-textarea')).replace('--accent: #2f81f7;', '--accent: #ff00aa;');
+  await page.fill('.theme-textarea', editedCustom);
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#ff00aa');
+  check('Custom CSS previews live while typing', (await cssVar('--accent')) === '#ff00aa');
+  check('Confirm button switches to Save Custom CSS', (await page.textContent('#modal-confirm')) === 'Save Custom CSS');
+  await page.click('#modal-confirm');
+  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  check('Custom theme saved through backend', (await page.evaluate(() => window.__mock.theme)).includes('--accent: #ff00aa;'));
+  await page.waitForTimeout(450);
+  check('Custom theme selection persisted', (await page.evaluate(() => window.__mock.settings.theme)) === 'custom');
+  check('Custom theme remains applied', (await cssVar('--accent')) === '#ff00aa');
+
+  // Reset Custom CSS in modal, cancel -> custom remains applied
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  check('Theme modal reopens on Custom CSS', (await page.inputValue('#theme-select')) === 'custom');
+  check('Custom CSS is editable on reopen', await page.$eval('.theme-textarea', (el) => !el.readOnly && el.value.includes('--accent: #ff00aa;')));
+  await page.click('#theme-reset-custom');
+  await page.waitForFunction(() => document.querySelector('.theme-textarea')?.value.includes('--accent: #c2410c;'));
+  check('Reset Custom CSS loads Default theme CSS', (await page.inputValue('.theme-textarea')).includes('--accent: #c2410c;'));
+  await page.click('#modal-cancel');
+  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  check('Cancelling reset keeps saved custom theme', (await cssVar('--accent')) === '#ff00aa');
+
+  // Reset Custom CSS and save
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.click('#theme-reset-custom');
+  await page.waitForFunction(() => document.querySelector('.theme-textarea')?.value.includes('--accent: #c2410c;'));
+  await page.click('#modal-confirm');
+  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  check('Saved custom reset matches Default CSS', (await page.evaluate(() => window.__mock.theme)).includes('--accent: #c2410c;'));
+  check('Saved custom reset applies immediately', (await cssVar('--accent')) === '#c2410c');
+
+  // Switch back to a built-in preset
+  await page.click('#theme-btn');
+  await page.waitForSelector('#modal-overlay:not([hidden])');
+  await page.selectOption('#theme-select', 'default');
+  await page.click('#modal-confirm');
+  await page.waitForFunction(() => document.getElementById('modal-overlay').hidden);
+  await page.waitForTimeout(450);
+  check('Switching back to Default persists preset', (await page.evaluate(() => window.__mock.settings.theme)) === 'default');
 
   // ------------------------------------------------------------------
   // Toggle vim back on and check persistence
@@ -549,7 +627,14 @@ async function main() {
       'notes.txt': 'plain text file\n',
     },
     dirs: ['docs'],
-    settings: { last_vault: null, vim_mode: true, graph_folders: [], sidebar_width: null },
+    settings: {
+      last_vault: null,
+      vim_mode: true,
+      show_toolbar: true,
+      theme: 'default',
+      graph_folders: [],
+      sidebar_width: null,
+    },
     theme: DEFAULT_THEME,
   };
   await installMock(page2, fixture2);

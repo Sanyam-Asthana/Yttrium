@@ -30,8 +30,23 @@ worker) and the vim/Lezer chunks load on demand as separate chunks.
 
 ```
 index.html                 app shell markup (sidebar, tabs, toolbar, modals, …)
-vite.config.js             static build config, outDir dist/, base ./
+vite.config.js             static build config + plugin that copies themes/ to dist/themes
 package.json               scripts + frontend dependencies
+themes/                    built-in themes as individual CSS files
+  default.css              Default (Yttrium) theme — also compiled into Rust via include_str!
+  github-light.css         GitHub Light
+  github-dark.css          GitHub Dark
+  catppuccin-mocha.css     Catppuccin Mocha
+  catppuccin-latte.css     Catppuccin Latte
+  monokai.css              Monokai
+  dracula.css              Dracula
+  nord.css                 Nord
+  gruvbox-dark.css         Gruvbox Dark
+  gruvbox-light.css        Gruvbox Light
+  solarized-light.css      Solarized Light
+  solarized-dark.css       Solarized Dark
+  one-dark.css             One Dark
+  tokyo-night.css          Tokyo Night
 src/                       frontend modules (loaded from src/main.js)
   main.js                  imports styles.css and app.js
   app.js                   state, tabs, explorer, wikilinks, graph scope, UI glue
@@ -50,8 +65,8 @@ src-tauri/
   src/main.rs              calls yttrium_lib::run()
   src/lib.rs               all Tauri commands, graph scanning, menu setup, tests
 tests/
-  mock-tauri.js            in-browser mock of the Rust IPC layer
-  e2e.mjs                  Playwright end-to-end test (82 checks)
+  mock-tauri.js            in-browser mock of the Rust IPC layer (reads themes/default.css)
+  e2e.mjs                  Playwright end-to-end test (107 checks)
 SPEC.md                    original specification
 ```
 
@@ -59,7 +74,9 @@ SPEC.md                    original specification
 
 Prerequisites: Rust stable + Cargo, Node.js + npm, Tauri CLI v2
 (`cargo install tauri-cli --version "^2"`), and platform Tauri requirements
-(Xcode command line tools on macOS).
+(Xcode command line tools on macOS; on Linux the WebKitGTK 4.1 development
+packages, `librsvg`, `libxdo`, etc. — see the Linux section in
+[README.md](README.md#linux)).
 
 ```sh
 npm install
@@ -78,6 +95,12 @@ configured in Tauri. After changing frontend code while `cargo tauri dev` is
 running, rebuild/reload the app (restart `cargo tauri dev`) so the embedded dist
 is refreshed.
 
+`vite.config.js` includes a small `yttrium-themes` plugin: during builds it
+copies every `themes/*.css` file verbatim to `dist/themes/` (and it serves
+`/themes/*.css` from the source folder under `vite`/`vite preview`). The
+frontend loads a preset with `fetch('./themes/<id>.css')`, so each theme remains
+a separate CSS file in the bundle rather than being bundled into one stylesheet.
+
 Release profile in `src-tauri/Cargo.toml`: `opt-level = "s"`, `lto = true`,
 `codegen-units = 1`, `panic = "abort"`, `strip = true`. The current macOS build
 is arm64 only (3.8 MB `.app`); for other architectures use
@@ -94,7 +117,13 @@ is arm64 only (3.8 MB `.app`); for other architectures use
   map of relative path → text, `dirs` is a list of folder paths, `pdfBase64`
   supplies bytes for `.pdf` files, and `calls` records every invocation so tests
   can assert backend interactions. `mock.settings` / `mock.theme` reflect saved
-  settings/theme.
+  settings/theme. Its `DEFAULT_THEME` export is read directly from
+  `themes/default.css`.
+- Preset themes are fetched from the static server at
+  `http://127.0.0.1:<port>/themes/<id>.css`, so the build must have copied them
+  into `dist/themes/`. The theme tests cover preset selection/preview/cancel,
+  persistence of `settings.theme`, copying a preset to Custom CSS, live custom
+  editing, saving/resetting custom CSS, and switching back to Default.
 - The suite launches Chromium via `playwright-core` using
   `/Applications/Helium.app/Contents/MacOS/Helium` by default. Change
   `executablePath` in `tests/e2e.mjs` (or install Playwright's Chromium) on
@@ -140,24 +169,43 @@ Registered in `run()` via `tauri::generate_handler!`:
 | `open_in_default_app` | `root`, `rel` | `open` / `xdg-open` / `cmd /C start` |
 | `open_url` | `url` | Only `http://`, `https://`, `mailto:` |
 | `get_settings` / `save_settings` | `settings` | JSON at app config dir `settings.json` |
-| `get_theme` / `save_theme` / `reset_theme` | `css` | App config dir `theme.css`, seeded from `DEFAULT_THEME_CSS` |
-| `theme_file_path` | — | Absolute path of `theme.css` shown in the Theme modal |
+| `get_theme` / `save_theme` / `reset_theme` | `css` | Custom theme file at app config dir `theme.css`, seeded from `DEFAULT_THEME_CSS`. The UI uses `get_theme`/`save_theme` for Custom CSS; `reset_theme` resets the file to `DEFAULT_THEME_CSS` (the Theme modal's “Reset Custom CSS” loads the same default CSS into the editor slot and saves via `save_theme` when confirmed). |
+| `theme_file_path` | — | Absolute path of the custom `theme.css` shown in the Theme modal |
 | `scan_graph` | `root`, `folders` | Returns `{ nodes, edges }` for markdown files |
 
-Settings shape (`Settings`, snake_case JSON):
+`DEFAULT_THEME_CSS` is `include_str!("../../themes/default.css")`, so the Rust
+seed/reset CSS and the frontend `themes/default.css` are a single source of
+truth. Built-in preset themes (`github-dark`, `monokai`, …) are not handled by
+the backend: they are separate CSS files served by the frontend from
+`themes/`/`dist/themes/` and selected by id.
+
+Settings shape (`Settings`, snake_case JSON; `#[serde(default)]` fills missing
+fields from `Default` so older `settings.json` files keep working):
 
 ```json
 {
   "last_vault": "/path/to/vault",
   "vim_mode": true,
+  "show_toolbar": true,
+  "theme": "default",
   "graph_folders": [],
   "sidebar_width": null
 }
 ```
 
-`graph_folders: []` means the whole vault. `sidebar_width` is `null` unless the
-user dragged the resizer. Config directory is Tauri's `app_config_dir()` for
-identifier `com.yttrium.app`.
+- `graph_folders: []` means the whole vault.
+- `sidebar_width` is `null` unless the user dragged the resizer.
+- `show_toolbar` controls visibility of the markdown formatting toolbar (toggled
+  from the sidebar footer button).
+- `theme` is a built-in preset id from `PRESET_THEMES` in `src/app.js`
+  (`default`, `github-light`, `github-dark`, `catppuccin-mocha`,
+  `catppuccin-latte`, `monokai`, `dracula`, `nord`, `gruvbox-dark`,
+  `gruvbox-light`, `solarized-light`, `solarized-dark`, `one-dark`,
+  `tokyo-night`) or `"custom"` to use the custom `theme.css`.
+
+Config directory is Tauri's `app_config_dir()` for identifier
+`com.yttrium.app`. Settings saved to disk by the frontend always include all of
+the fields above (`saveSettingsSoon`).
 
 ### Graph scanning
 
@@ -211,11 +259,14 @@ identifier `com.yttrium.app`.
 
 Holds the single mutable `state` object and all UI orchestration:
 
-- **State:** `settings`, `vaultPath`, `tree`, file/folder indexes
+- **State:** `settings` (defaults: `last_vault: null`, `vim_mode: true`,
+  `show_toolbar: true`, `theme: 'default'`, `graph_folders: []`,
+  `sidebar_width: null`), `vaultPath`, `tree`, file/folder indexes
   (`filePaths`, `folders`, `fileMapLower`, `folderSet`), `tabs`,
   `activeTabId`, `sidebarView` (`files` | `graph`), collapsed folders,
-  `selectedFolder`, `themeCss`, `graphData`, `graphView`, `editor`, `pdfViewer`,
-  `vimModeLabel`.
+  `selectedFolder`, `themeCss` (currently applied CSS), `customThemeCss`
+  (cached contents of the custom `theme.css`), `graphData`, `graphView`,
+  `editor`, `pdfViewer`, `vimModeLabel`.
 - **Tab records:** `{ id, path, kind: 'md' | 'pdf', title, content,
   savedContent, dirty, state (CM EditorState), stateVim, selection, scrollTop,
   saveTimer, saving, pendingSave }`. The active tab's state lives in the
@@ -259,9 +310,26 @@ Holds the single mutable `state` object and all UI orchestration:
   `settings.graph_folders`, save settings, and rescan. `refreshGraph` uses a
   sequence counter to discard stale responses; `scheduleGraphReload` debounces
   rescans after edits/saves while the graph is open.
-- **Theme:** `applyTheme` updates `<style id="yttrium-theme">`; `openThemeModal`
-  builds a textarea modal with Save & Apply / Reset to Default. Window focus
-  reloads `theme.css` from disk and refreshes the tree.
+- **Themes:** `PRESET_THEMES` lists the built-in theme ids/labels and
+  `CUSTOM_THEME_ID = 'custom'`; `presetThemeCache` memoizes fetched CSS.
+  `loadPresetTheme(name)` fetches `./themes/<name>.css` (falling back to
+  `default`), and `loadActiveTheme()` resolves `settings.theme` at boot —
+  preset id via fetch, or `custom` via `invoke('get_theme')` — then calls
+  `applyTheme` (which updates `<style id="yttrium-theme">` and refreshes the
+  graph theme). `openThemeModal` builds a modal with a `<select id="theme-select">`
+  (built-ins + “Custom CSS (editable)”), read-only CSS preview for presets
+  (previewing immediately on select), editable textarea + live preview for
+  Custom CSS, **Copy to Custom CSS** (copies the currently shown CSS into the
+  custom slot and switches to custom), and **Reset Custom CSS** (loads
+  `themes/default.css` into the custom slot). Confirm saves `settings.theme`
+  (preset) or `save_theme` + `settings.theme = 'custom'` (custom); Cancel calls
+  `applyTheme(originalCss)` so previews never leak. On window focus, the app
+  reloads `theme.css` from disk only when the active theme is `custom`, and
+  refreshes the folder tree.
+- **Toolbar toggle:** the `#toolbar-toggle` button in the sidebar footer flips
+  `settings.show_toolbar`, updates its ON/OFF pill, calls
+  `updateToolbarVisibility()` (which also requires an active markdown tab and no
+  open graph), and persists through `saveSettingsSoon`.
 - **Modals & menus:** `openModal`/`modalConfirm`/`modalCancel` back
   `confirmModal`, `promptModal` (validation, error slot, base-name selection) and
   the theme modal. `showContextMenu` builds custom menus. Global `Escape`/
@@ -440,25 +508,54 @@ Thin wrappers over the global Tauri API (`withGlobalTauri`):
 ### `src/styles.css` & theming
 
 - `:root` declares fallback values for every theme variable; the injected
-  `<style id="yttrium-theme">` from the user's `theme.css` is appended after the
-  stylesheet and overrides them.
+  `<style id="yttrium-theme">` (from the selected preset file or the custom
+  `theme.css`) is appended after the stylesheet and overrides them.
+- Built-in themes live as one CSS file each in `themes/` (e.g.
+  `themes/github-dark.css`, `themes/catppuccin-mocha.css`). Each sets the colour
+  variables; typography/layout variables inherit from the `:root` fallbacks.
+  `themes/default.css` also sets typography/layout and is the complete reference
+  theme.
 - Layout: flex `#app` → fixed-width resizable `#sidebar`, 4px `#resizer`,
   flexible `#main` with tab bar, formatting toolbar, content area and status bar.
+  The sidebar footer holds compact **Vim**, **Toolbar**, and **Theme** buttons
+  (wrapping onto multiple rows when the sidebar is narrow).
 - `[hidden] { display: none !important; }` is relied on heavily by JS toggles.
 - CodeMirror chrome (search panel, selection, panels, cursor) is themed via
   `EditorView.theme` in `cm-editor.js`; WYSIWYG styles live in
   `livePreviewTheme` (`EditorView.baseTheme`) plus a small styles.css block
   overriding the vim block cursor (`.cm-fat-cursor`) with the accent theme.
-- Modals/context menu/toasts use CSS vars and simple keyframes.
+- Theme modal chrome lives in `styles.css`: `.theme-select-row`, `#theme-select`,
+  `.theme-actions-row`, `.theme-mode-hint`, `.theme-textarea.readonly`.
+- Modals/context menu/toasts use CSS vars and simple keyframes. Modal bodies
+  scroll (`overflow-y: auto`) so the theme modal fits small windows.
 
-#### Changing theme variables
+#### Changing / adding themes
 
-Theme variables are duplicated in four places; keep them in sync:
-
-1. `DEFAULT_THEME_CSS` in `src-tauri/src/lib.rs` (file seeded on disk / reset).
-2. Fallback `:root` in `src/styles.css`.
-3. `DEFAULT_THEME` in `tests/mock-tauri.js` (used by tests/theme modal).
-4. Documentation in `README.md` / this file.
+- **Default theme variables** are defined once in `themes/default.css`. Rust
+  embeds the same file with `include_str!("../../themes/default.css")` as
+  `DEFAULT_THEME_CSS`, and the test mock reads it too. Only the fallback `:root`
+  in `src/styles.css` and documentation still list variables separately — update
+  all of these when adding a new variable: `themes/default.css`,
+  `src/styles.css` fallbacks (plus component rules that consume it), and docs.
+- **Adding a built-in preset:**
+  1. Create `themes/<id>.css` with a `:root { … }` block of variables (copy
+     `themes/default.css` or another theme as a starting point).
+  2. Add `{ id: '<id>', label: 'Display Name' }` to `PRESET_THEMES` in
+     `src/app.js` (order is the dropdown order).
+  3. Document it in `README.md`'s theme table and `DOCS.md`.
+  4. `npm run build` copies the new CSS file into `dist/themes/`; no Rust change
+     is needed because preset themes are frontend assets fetched by id.
+- **Custom theme:** the user's custom CSS lives in app config dir `theme.css`
+  (never bundled). `Custom CSS` in the modal edits it via `get_theme`/
+  `save_theme`; `Copy to Custom CSS` seeds it from any preset; `Reset Custom CSS`
+  loads `themes/default.css` into the editor slot. Selecting a built-in theme
+  does not overwrite the custom file.
+- **Precedence:** on boot `loadActiveTheme()` picks exactly one source — the
+  preset CSS file named by `settings.theme`, or the custom `theme.css` when
+  `theme === 'custom'` — and replaces the contents of `<style id="yttrium-theme">`.
+- **Preset CSS fetch:** `fetch('./themes/<id>.css', { cache: 'no-store' })`; in
+  production this resolves under Tauri's asset origin, and in tests the static
+  server serves `dist/themes/`.
 
 ## Common tasks & gotchas
 
@@ -467,16 +564,22 @@ Theme variables are duplicated in four places; keep them in sync:
   `[[wikilinks]]` inside notes. After rename, missing-link chips reflect the new
   file index via `editor.refreshPreview()`.
 - **External file changes:** there is no filesystem watcher. Window focus
-  refreshes the tree and reloads `theme.css`; open note contents are not
-  reloaded automatically (use `:e` in vim or reopen the tab). Autosave could
-  overwrite concurrent external edits.
+  refreshes the tree and, when the active theme is Custom CSS, reloads
+  `theme.css`; open note contents are not reloaded automatically (use `:e` in
+  vim or reopen the tab). Autosave could overwrite concurrent external edits.
 - **Git/LFS:** `node_modules/`, `dist/`, `src-tauri/target/`, `src-tauri/gen/`
   are ignored. Build artifacts including `Yttrium.app` live under
   `src-tauri/target/release/bundle/`.
-- **Windows/Linux:** platform openers are cfg-gated (`open`, `xdg-open`,
-  `cmd /C start`); asset protocol scope may need adjusting for non-home drives;
-  config path and shortcuts use `Ctrl` instead of `⌘` in docs/tooltips (UI text
-  is macOS-oriented).
+- **Linux:** Tauri 2 requires `webkit2gtk-4.1`, `librsvg2`, `libxdo`,
+  `libappindicator` and OpenSSL development packages (see the Linux section of
+  `README.md` for distro commands). `cargo tauri build` produces `.deb`, `.rpm`
+  and `.AppImage` bundles under `src-tauri/target/release/bundle/`. Platform
+  openers are cfg-gated (`open`, `xdg-open`, `cmd /C start`); config lives at
+  `~/.config/com.yttrium.app/`; tooltips still display macOS `⌘` glyphs, but
+  shortcuts use `Ctrl` on Linux/Windows. The asset protocol scope may need
+  adjusting for non-home drives.
+- **Windows:** platform opener is `cmd /C start`; config lives under
+  `%APPDATA%\com.yttrium.app\`; not currently packaged/tested in CI.
 - **Signing/distribution:** builds are ad-hoc/linker-signed and arm64 on this
   machine. Public distribution requires Apple Developer ID signing +
   notarization; cross-platform builds need the usual Tauri prerequisites per

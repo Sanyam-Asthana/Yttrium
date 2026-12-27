@@ -1,0 +1,28 @@
+/* Monokai — the classic dark editor palette. */
+:root {
+  --bg: #272822;
+  --bg-panel: #1e1f1c;
+  --bg-elevated: #32332c;
+  --bg-hover: #3a3b33;
+  --bg-active: #47483f;
+  --bg-overlay: rgba(10, 10, 8, 0.6);
+  --border: #3e3f37;
+  --border-strong: #55564d;
+
+  --fg: #f8f8f2;
+  --fg-muted: #a8a89c;
+  --fg-faint: #75715e;
+  --fg-on-accent: #1e1f1c;
+
+  --accent: #fd971f;
+  --accent-hover: #ffb347;
+  --accent-soft: rgba(253, 151, 31, 0.16);
+  --danger: #f92672;
+  --success: #a6e22e;
+
+  --code-bg: #1e1f1c;
+  --code-border: #3e3f37;
+  --selection-bg: rgba(166, 226, 46, 0.25);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --mark-bg: rgba(230, 219, 116, 0.3);
+}

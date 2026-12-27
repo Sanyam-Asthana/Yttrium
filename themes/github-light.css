@@ -1,0 +1,28 @@
+/* GitHub Light — based on GitHub's Primer Light palette. */
+:root {
+  --bg: #ffffff;
+  --bg-panel: #f6f8fa;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eaeef2;
+  --bg-active: #dfe5eb;
+  --bg-overlay: rgba(31, 35, 40, 0.4);
+  --border: #d0d7de;
+  --border-strong: #afb8c1;
+
+  --fg: #1f2328;
+  --fg-muted: #656d76;
+  --fg-faint: #8c959f;
+  --fg-on-accent: #ffffff;
+
+  --accent: #0969da;
+  --accent-hover: #0550ae;
+  --accent-soft: rgba(9, 105, 218, 0.12);
+  --danger: #cf222e;
+  --success: #1a7f37;
+
+  --code-bg: #f6f8fa;
+  --code-border: #d0d7de;
+  --selection-bg: rgba(84, 174, 255, 0.3);
+  --shadow: 0 8px 28px rgba(31, 35, 40, 0.15);
+  --mark-bg: rgba(255, 248, 197, 0.9);
+}

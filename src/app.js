@@ -8,9 +8,30 @@ const $ = (id) => document.getElementById(id);
 const defaultSettings = {
   last_vault: null,
   vim_mode: true,
+  show_toolbar: true,
+  theme: 'default',
   graph_folders: [],
   sidebar_width: null,
 };
+
+const CUSTOM_THEME_ID = 'custom';
+const PRESET_THEMES = [
+  { id: 'default', label: 'Default (Yttrium)' },
+  { id: 'github-light', label: 'GitHub Light' },
+  { id: 'github-dark', label: 'GitHub Dark' },
+  { id: 'catppuccin-mocha', label: 'Catppuccin Mocha' },
+  { id: 'catppuccin-latte', label: 'Catppuccin Latte' },
+  { id: 'monokai', label: 'Monokai' },
+  { id: 'dracula', label: 'Dracula' },
+  { id: 'nord', label: 'Nord' },
+  { id: 'gruvbox-dark', label: 'Gruvbox Dark' },
+  { id: 'gruvbox-light', label: 'Gruvbox Light' },
+  { id: 'solarized-light', label: 'Solarized Light' },
+  { id: 'solarized-dark', label: 'Solarized Dark' },
+  { id: 'one-dark', label: 'One Dark' },
+  { id: 'tokyo-night', label: 'Tokyo Night' },
+];
+const presetThemeCache = new Map();
 
 const state = {
   settings: { ...defaultSettings },
@@ -26,6 +47,7 @@ const state = {
   collapsed: new Set(),
   selectedFolder: '',
   themeCss: '',
+  customThemeCss: '',
   graphData: null,
   graphView: null,
   editor: null,
@@ -324,6 +346,48 @@ function applyTheme(css, { skipGraph = false } = {}) {
   if (!skipGraph) state.graphView?.refreshTheme();
 }
 
+function isPresetTheme(name) {
+  return PRESET_THEMES.some((t) => t.id === name);
+}
+
+function themeLabel(id) {
+  if (id === CUSTOM_THEME_ID) return 'Custom CSS';
+  const preset = PRESET_THEMES.find((t) => t.id === id);
+  return preset ? preset.label : id || 'Default';
+}
+
+async function loadPresetTheme(name) {
+  const key = isPresetTheme(name) ? name : 'default';
+  if (presetThemeCache.has(key)) return presetThemeCache.get(key);
+  const url = `./themes/${key}.css`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Could not load theme file ${url} (${res.status})`);
+  const css = await res.text();
+  presetThemeCache.set(key, css);
+  return css;
+}
+
+async function loadActiveTheme() {
+  const selected = state.settings.theme || 'default';
+  if (selected === CUSTOM_THEME_ID) {
+    try {
+      state.customThemeCss = await invoke('get_theme');
+    } catch (_) {
+      state.customThemeCss = '';
+    }
+    state.themeCss = state.customThemeCss;
+  } else {
+    try {
+      state.themeCss = await loadPresetTheme(selected);
+    } catch (e) {
+      console.warn('Could not load theme', e);
+      state.settings.theme = 'default';
+      state.themeCss = await loadPresetTheme('default').catch(() => '');
+    }
+  }
+  applyTheme(state.themeCss, { skipGraph: true });
+}
+
 function saveSettingsSoon() {
   clearTimeout(settingsTimer);
   settingsTimer = setTimeout(async () => {
@@ -332,6 +396,8 @@ function saveSettingsSoon() {
         settings: {
           last_vault: state.settings.last_vault,
           vim_mode: !!state.settings.vim_mode,
+          show_toolbar: state.settings.show_toolbar !== false,
+          theme: state.settings.theme || 'default',
           graph_folders: state.settings.graph_folders || [],
           sidebar_width: state.settings.sidebar_width ?? null,
         },
@@ -342,54 +408,203 @@ function saveSettingsSoon() {
   }, 300);
 }
 
+function updateToolbarToggleUI() {
+  const btn = $('toolbar-toggle');
+  if (!btn) return;
+  const on = state.settings.show_toolbar !== false;
+  $('toolbar-toggle-state').textContent = on ? 'ON' : 'OFF';
+  btn.classList.toggle('on', on);
+}
+
 function applySettingsToUI() {
   $('vim-toggle-state').textContent = state.settings.vim_mode ? 'ON' : 'OFF';
   $('vim-toggle').classList.toggle('on', !!state.settings.vim_mode);
+  updateToolbarToggleUI();
   if (state.settings.sidebar_width) {
     document.documentElement.style.setProperty('--sidebar-width', `${state.settings.sidebar_width}px`);
   }
 }
 
 async function openThemeModal() {
-  const textarea = document.createElement('textarea');
-  textarea.className = 'theme-textarea';
-  textarea.spellcheck = false;
-  textarea.value = state.themeCss || (await invoke('get_theme'));
+  const originalTheme = state.settings.theme || 'default';
+  const originalCss = state.themeCss;
+  let customCss = state.customThemeCss;
+  try {
+    customCss = await invoke('get_theme');
+  } catch (_) { /* keep cached custom CSS */ }
   let path = '';
   try {
     path = await invoke('theme_file_path');
   } catch (_) { /* ignore */ }
+
+  let selected = originalTheme === CUSTOM_THEME_ID || isPresetTheme(originalTheme) ? originalTheme : 'default';
+  let selectionSeq = 0;
+
   const wrap = document.createElement('div');
   wrap.className = 'theme-modal-body';
+
+  const selectRow = document.createElement('div');
+  selectRow.className = 'theme-select-row';
+  const selectLabel = document.createElement('label');
+  selectLabel.htmlFor = 'theme-select';
+  selectLabel.textContent = 'Theme';
+  const select = document.createElement('select');
+  select.id = 'theme-select';
+  for (const theme of PRESET_THEMES) {
+    const opt = document.createElement('option');
+    opt.value = theme.id;
+    opt.textContent = theme.label;
+    select.appendChild(opt);
+  }
+  const customOpt = document.createElement('option');
+  customOpt.value = CUSTOM_THEME_ID;
+  customOpt.textContent = 'Custom CSS (editable)';
+  select.appendChild(customOpt);
+  select.value = selected;
+  selectRow.append(selectLabel, select);
+
+  const actionsRow = document.createElement('div');
+  actionsRow.className = 'theme-actions-row';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'tool-btn';
+  copyBtn.id = 'theme-copy-custom';
+  copyBtn.textContent = 'Copy to Custom CSS';
+  copyBtn.title = 'Copy the displayed theme into your editable custom CSS';
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = 'tool-btn';
+  resetBtn.id = 'theme-reset-custom';
+  resetBtn.textContent = 'Reset Custom CSS';
+  resetBtn.title = 'Load the Default theme CSS into your custom CSS slot';
+  const modeHint = document.createElement('span');
+  modeHint.className = 'theme-mode-hint';
+  modeHint.id = 'theme-mode-hint';
+  actionsRow.append(copyBtn, resetBtn, modeHint);
+
   const hint = document.createElement('p');
   hint.className = 'hint';
-  hint.textContent = 'Edit the CSS variables to customize colors, typography, margins, paddings and more. Changes apply immediately when saved.';
+  hint.textContent =
+    'Pick a built-in theme (each ships as its own CSS file in themes/) or choose Custom CSS to write your own variables. Previews apply immediately — press Save to keep a theme.';
+  const textarea = document.createElement('textarea');
+  textarea.className = 'theme-textarea';
+  textarea.spellcheck = false;
+  textarea.setAttribute('aria-label', 'Theme CSS');
   const pathEl = document.createElement('div');
   pathEl.className = 'theme-path';
-  pathEl.textContent = path ? `Theme file: ${path}` : '';
-  wrap.append(hint, textarea, pathEl);
+  pathEl.textContent = path ? `Custom theme file: ${path}` : '';
+  wrap.append(selectRow, hint, actionsRow, textarea, pathEl);
+
+  const confirmBtn = $('modal-confirm');
+
+  const applyEditorState = (applyPreview = true) => {
+    if (selected === CUSTOM_THEME_ID) {
+      textarea.readOnly = false;
+      textarea.classList.remove('readonly');
+      textarea.value = customCss;
+      modeHint.textContent = 'Editing custom CSS — saved to theme.css';
+      confirmBtn.textContent = 'Save Custom CSS';
+      if (applyPreview) applyTheme(customCss);
+    } else {
+      textarea.readOnly = true;
+      textarea.classList.add('readonly');
+      modeHint.textContent = 'Built-in theme (read-only) — use “Copy to Custom CSS” to edit';
+      confirmBtn.textContent = 'Use Theme';
+      if (applyPreview) {
+        loadPresetTheme(selected)
+          .then((css) => {
+            if (selected !== CUSTOM_THEME_ID) applyTheme(css);
+          })
+          .catch(() => {});
+      }
+    }
+  };
+
+  const selectTheme = async (value, applyPreview = true) => {
+    selected = value;
+    select.value = value;
+    const seq = ++selectionSeq;
+    if (selected === CUSTOM_THEME_ID) {
+      applyEditorState(applyPreview);
+      return;
+    }
+    try {
+      const css = await loadPresetTheme(selected);
+      if (seq !== selectionSeq) return;
+      textarea.value = css;
+      applyEditorState(applyPreview);
+    } catch (e) {
+      if (seq === selectionSeq) showModalError(e?.message || String(e));
+    }
+  };
+
+  // Initial fill (use the active CSS right away, then refresh from the theme file).
+  if (selected === CUSTOM_THEME_ID) {
+    applyEditorState(false);
+  } else {
+    textarea.value = state.themeCss || '';
+    applyEditorState(false);
+    loadPresetTheme(selected)
+      .then((css) => {
+        if (select.value === selected && selected !== CUSTOM_THEME_ID) textarea.value = css;
+      })
+      .catch(() => {});
+  }
+
+  select.addEventListener('change', () => {
+    selectTheme(select.value, true);
+  });
+  textarea.addEventListener('input', () => {
+    if (selected !== CUSTOM_THEME_ID) return;
+    customCss = textarea.value;
+    applyTheme(customCss);
+  });
+  copyBtn.addEventListener('click', () => {
+    customCss = textarea.value;
+    selectTheme(CUSTOM_THEME_ID, true);
+  });
+  resetBtn.addEventListener('click', async () => {
+    try {
+      customCss = await loadPresetTheme('default');
+      if (selected === CUSTOM_THEME_ID) {
+        textarea.value = customCss;
+        applyTheme(customCss);
+        toast('Custom CSS replaced with the Default theme CSS');
+      } else {
+        toast('Custom CSS reset to the Default theme — choose Custom CSS and save to use it');
+      }
+    } catch (e) {
+      showModalError(e?.message || String(e));
+    }
+  });
+
   await openModal({
-    title: 'Theme CSS',
+    title: 'Theme',
     body: wrap,
-    confirmText: 'Save & Apply',
+    confirmText: selected === CUSTOM_THEME_ID ? 'Save Custom CSS' : 'Use Theme',
     cancelText: 'Close',
-    focusEl: textarea,
-    extraAction: {
-      label: 'Reset to Default',
-      onClick: async () => {
-        const css = await invoke('reset_theme');
-        textarea.value = css;
-        state.themeCss = css;
-        applyTheme(css);
-        toast('Theme reset to default');
-      },
+    focusEl: select,
+    onCancel: () => {
+      applyTheme(originalCss);
     },
     onConfirm: async () => {
-      const css = textarea.value;
-      await invoke('save_theme', { css });
-      state.themeCss = css;
-      applyTheme(css);
-      toast('Theme applied');
+      if (selected === CUSTOM_THEME_ID) {
+        const css = customCss;
+        await invoke('save_theme', { css });
+        state.customThemeCss = css;
+        state.themeCss = css;
+        state.settings.theme = CUSTOM_THEME_ID;
+        applyTheme(css);
+        saveSettingsSoon();
+        toast('Custom theme saved');
+      } else {
+        const css = await loadPresetTheme(selected);
+        state.themeCss = css;
+        state.settings.theme = selected;
+        applyTheme(css);
+        saveSettingsSoon();
+        toast(`Theme set to ${themeLabel(selected)}`);
+      }
       return true;
     },
   });
@@ -1485,7 +1700,12 @@ function updateSidebarTabsUI() {
 function updateToolbarVisibility() {
   const graphOpen = state.vaultPath && state.sidebarView === 'graph';
   const tab = activeTab();
-  const show = !!state.vaultPath && !graphOpen && tab && tab.kind === 'md';
+  const show =
+    !!state.vaultPath &&
+    !graphOpen &&
+    tab &&
+    tab.kind === 'md' &&
+    state.settings.show_toolbar !== false;
   $('toolbar').hidden = !show;
 }
 
@@ -1795,6 +2015,13 @@ function bindEvents() {
     createNoteIn(folder);
   });
   $('vim-toggle').addEventListener('click', () => setVimEnabled(!state.settings.vim_mode));
+  $('toolbar-toggle').addEventListener('click', () => {
+    state.settings.show_toolbar = state.settings.show_toolbar === false;
+    updateToolbarToggleUI();
+    updateToolbarVisibility();
+    saveSettingsSoon();
+    if (activeTab()?.kind === 'md' && state.sidebarView !== 'graph') state.editor.focus();
+  });
   $('theme-btn').addEventListener('click', () => {
     openThemeModal().catch((e) => toast(e?.message || String(e), 'error'));
   });
@@ -1897,13 +2124,16 @@ function bindEvents() {
   window.addEventListener('focus', async () => {
     if (!state.vaultPath) return;
     if (!$('modal-overlay').hidden) return;
-    try {
-      const fresh = await invoke('get_theme');
-      if (fresh !== state.themeCss) {
-        state.themeCss = fresh;
-        applyTheme(fresh);
-      }
-    } catch (_) { /* ignore */ }
+    if (state.settings.theme === CUSTOM_THEME_ID) {
+      try {
+        const fresh = await invoke('get_theme');
+        if (fresh !== state.customThemeCss) {
+          state.customThemeCss = fresh;
+          state.themeCss = fresh;
+          applyTheme(fresh);
+        }
+      } catch (_) { /* ignore */ }
+    }
     refreshTree();
   });
 
@@ -1919,16 +2149,16 @@ async function init() {
     const loaded = await invoke('get_settings');
     state.settings = { ...defaultSettings, ...(loaded || {}) };
     if (!Array.isArray(state.settings.graph_folders)) state.settings.graph_folders = [];
+    if (typeof state.settings.vim_mode !== 'boolean') state.settings.vim_mode = true;
+    if (typeof state.settings.show_toolbar !== 'boolean') state.settings.show_toolbar = true;
+    if (state.settings.theme !== CUSTOM_THEME_ID && !isPresetTheme(state.settings.theme)) {
+      state.settings.theme = 'default';
+    }
   } catch (e) {
     console.error('Failed to load settings', e);
     state.settings = { ...defaultSettings };
   }
-  try {
-    state.themeCss = await invoke('get_theme');
-  } catch (e) {
-    state.themeCss = '';
-  }
-  applyTheme(state.themeCss, { skipGraph: true });
+  await loadActiveTheme();
   initGraph();
   state.pdfViewer = new PdfViewer($('pdf-view'), {
     onOpenExternal: (tab) => {

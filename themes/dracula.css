@@ -1,0 +1,28 @@
+/* Dracula — dark theme with purple, pink and green accents. */
+:root {
+  --bg: #282a36;
+  --bg-panel: #21222c;
+  --bg-elevated: #343746;
+  --bg-hover: #44475a;
+  --bg-active: #4d5066;
+  --bg-overlay: rgba(20, 21, 28, 0.65);
+  --border: #44475a;
+  --border-strong: #6272a4;
+
+  --fg: #f8f8f2;
+  --fg-muted: #b8b9c8;
+  --fg-faint: #6272a4;
+  --fg-on-accent: #21222c;
+
+  --accent: #bd93f9;
+  --accent-hover: #d0b0ff;
+  --accent-soft: rgba(189, 147, 249, 0.18);
+  --danger: #ff5555;
+  --success: #50fa7b;
+
+  --code-bg: #21222c;
+  --code-border: #44475a;
+  --selection-bg: rgba(189, 147, 249, 0.3);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --mark-bg: rgba(241, 250, 140, 0.35);
+}
