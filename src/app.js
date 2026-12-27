@@ -1,0 +1,1974 @@
+import { invoke, convertFileSrc } from './tauri.js';
+import { CmEditor } from './cm-editor.js';
+import { GraphView } from './graph.js';
+import { PdfViewer } from './pdf-viewer.js';
+
+const $ = (id) => document.getElementById(id);
+
+const defaultSettings = {
+  last_vault: null,
+  vim_mode: true,
+  graph_folders: [],
+  sidebar_width: null,
+};
+
+const state = {
+  settings: { ...defaultSettings },
+  vaultPath: null,
+  tree: [],
+  filePaths: [],
+  folders: [],
+  fileMapLower: new Map(),
+  folderSet: new Set(),
+  tabs: [],
+  activeTabId: null,
+  sidebarView: 'files',
+  collapsed: new Set(),
+  selectedFolder: '',
+  themeCss: '',
+  graphData: null,
+  graphView: null,
+  editor: null,
+  pdfViewer: null,
+  vimModeLabel: 'NORMAL',
+  _resizingWidth: null,
+};
+
+let nextTabId = 1;
+let settingsTimer = null;
+let graphReloadTimer = null;
+let graphSeq = 0;
+let modalState = null;
+let toastCounter = 0;
+
+// ---------------------------------------------------------------------------
+// Path helpers
+// ---------------------------------------------------------------------------
+
+function normalizeRel(p) {
+  const parts = [];
+  for (const part of String(p || '').replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts.join('/');
+}
+
+function dirname(rel) {
+  const i = rel.lastIndexOf('/');
+  return i === -1 ? '' : rel.slice(0, i);
+}
+
+function basename(rel) {
+  const i = rel.lastIndexOf('/');
+  return i === -1 ? rel : rel.slice(i + 1);
+}
+
+function joinRel(...parts) {
+  return normalizeRel(parts.filter(Boolean).join('/'));
+}
+
+function joinOsPath(root, rel) {
+  if (root.includes('\\')) return root.replace(/[\\]+$/, '') + '\\' + rel.replace(/\//g, '\\');
+  return root.replace(/\/+$/, '') + '/' + rel;
+}
+
+function vaultDisplayName() {
+  if (!state.vaultPath) return 'No folder opened';
+  const parts = state.vaultPath.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || state.vaultPath;
+}
+
+function fileKind(path) {
+  if (/\.(md|markdown)$/i.test(path)) return 'md';
+  if (/\.pdf$/i.test(path)) return 'pdf';
+  return 'other';
+}
+
+function tabTitleForPath(path) {
+  const base = basename(path);
+  if (/\.(md|markdown)$/i.test(base)) return base.replace(/\.(md|markdown)$/i, '');
+  return base;
+}
+
+function activeTab() {
+  return state.tabs.find((t) => t.id === state.activeTabId) || null;
+}
+
+function currentNotePath() {
+  const t = activeTab();
+  return t && t.kind === 'md' ? t.path : null;
+}
+
+// ---------------------------------------------------------------------------
+// Toasts, modals and context menus
+// ---------------------------------------------------------------------------
+
+function toast(message, type = 'info', duration = 3200) {
+  const container = $('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  container.appendChild(el);
+  const id = ++toastCounter;
+  el.dataset.toastId = id;
+  while (container.children.length > 4) container.firstElementChild.remove();
+  setTimeout(() => {
+    el.classList.add('leaving');
+    setTimeout(() => el.remove(), 220);
+  }, duration);
+}
+
+function showModalError(err) {
+  const el = $('modal-error');
+  el.textContent = typeof err === 'string' ? err : err?.message || String(err);
+  el.hidden = false;
+}
+
+function openModal(opts) {
+  return new Promise((resolve) => {
+    const overlay = $('modal-overlay');
+    $('modal-title').textContent = opts.title || '';
+    const msg = $('modal-message');
+    msg.innerHTML = '';
+    if (opts.message) {
+      if (typeof opts.message === 'string') msg.textContent = opts.message;
+      else msg.appendChild(opts.message);
+    }
+    msg.hidden = !opts.message;
+    const body = $('modal-body');
+    body.innerHTML = '';
+    body.hidden = !opts.body;
+    if (opts.body) body.appendChild(opts.body);
+    const err = $('modal-error');
+    err.hidden = true;
+    err.textContent = '';
+    const confirm = $('modal-confirm');
+    confirm.textContent = opts.confirmText || 'OK';
+    confirm.className = 'btn ' + (opts.danger ? 'danger' : 'primary');
+    confirm.hidden = !!opts.hideConfirm;
+    const cancel = $('modal-cancel');
+    cancel.textContent = opts.cancelText || 'Cancel';
+    cancel.hidden = !!opts.hideCancel;
+    const extra = $('modal-extra');
+    if (opts.extraAction) {
+      extra.hidden = false;
+      extra.textContent = opts.extraAction.label;
+      extra.onclick = async () => {
+        if (!modalState || modalState.busy) return;
+        modalState.busy = true;
+        try {
+          await opts.extraAction.onClick();
+          if (modalState) modalState.busy = false;
+        } catch (e) {
+          if (modalState) {
+            modalState.busy = false;
+            showModalError(e);
+          }
+        }
+      };
+    } else {
+      extra.hidden = true;
+      extra.onclick = null;
+    }
+    modalState = { resolve, opts, busy: false };
+    overlay.hidden = false;
+    const focusEl = opts.focusEl || body.querySelector('input, textarea, select') || confirm;
+    setTimeout(() => {
+      if (!modalState) return;
+      try {
+        focusEl.focus();
+        if (opts.selectBase && focusEl.value) {
+          const base = focusEl.value.replace(/\.[^.]+$/, '');
+          focusEl.setSelectionRange(0, base.length);
+        } else if (focusEl.select) {
+          focusEl.select();
+        }
+      } catch (_) { /* ignore */ }
+    }, 0);
+  });
+}
+
+async function modalConfirm() {
+  if (!modalState || modalState.busy) return;
+  const current = modalState;
+  current.busy = true;
+  try {
+    let result = true;
+    if (current.opts.onConfirm) result = await current.opts.onConfirm();
+    if (result === false) {
+      if (modalState === current) current.busy = false;
+      return;
+    }
+    if (modalState === current) {
+      modalState = null;
+      $('modal-overlay').hidden = true;
+      current.resolve(true);
+    }
+  } catch (e) {
+    if (modalState === current) {
+      current.busy = false;
+      showModalError(e);
+    }
+  }
+}
+
+function modalCancel() {
+  if (!modalState) return;
+  const current = modalState;
+  modalState = null;
+  $('modal-overlay').hidden = true;
+  current.opts.onCancel?.();
+  current.resolve(false);
+}
+
+function confirmModal({ title, message, confirmText = 'Delete', danger = true, cancelText = 'Cancel' }) {
+  return openModal({ title, message, confirmText, danger, cancelText });
+}
+
+function promptModal({ title, label, value = '', placeholder = '', confirmText = 'OK', validate = null, selectBase = false }) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'form-field';
+    const labelEl = document.createElement('label');
+    labelEl.textContent = label || '';
+    labelEl.htmlFor = 'modal-input';
+    const input = document.createElement('input');
+    input.id = 'modal-input';
+    input.type = 'text';
+    input.value = value;
+    input.placeholder = placeholder || '';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    wrap.append(labelEl, input);
+    openModal({
+      title,
+      body: wrap,
+      confirmText,
+      focusEl: input,
+      selectBase,
+      onConfirm: () => {
+        const v = input.value.trim();
+        if (!v) {
+          showModalError('Please enter a value.');
+          return false;
+        }
+        if (validate) {
+          const err = validate(v);
+          if (err) {
+            showModalError(err);
+            return false;
+          }
+        }
+        resolve(v);
+        return true;
+      },
+    }).then((ok) => {
+      if (!ok) resolve(null);
+    });
+  });
+}
+
+function hideContextMenu() {
+  $('context-menu').hidden = true;
+}
+
+function showContextMenu(x, y, items) {
+  const menu = $('context-menu');
+  menu.innerHTML = '';
+  for (const item of items) {
+    if (item.separator) {
+      const sep = document.createElement('div');
+      sep.className = 'menu-sep';
+      menu.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement('button');
+    btn.className = 'menu-item' + (item.danger ? ' danger' : '');
+    btn.textContent = item.label;
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      hideContextMenu();
+      try {
+        await item.onClick?.();
+      } catch (err) {
+        toast(err?.message || String(err), 'error');
+      }
+    });
+    menu.appendChild(btn);
+  }
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(6, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(6, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+// ---------------------------------------------------------------------------
+// Theme & settings
+// ---------------------------------------------------------------------------
+
+function applyTheme(css, { skipGraph = false } = {}) {
+  let style = document.getElementById('yttrium-theme');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'yttrium-theme';
+    document.head.appendChild(style);
+  }
+  style.textContent = css || '';
+  if (!skipGraph) state.graphView?.refreshTheme();
+}
+
+function saveSettingsSoon() {
+  clearTimeout(settingsTimer);
+  settingsTimer = setTimeout(async () => {
+    try {
+      await invoke('save_settings', {
+        settings: {
+          last_vault: state.settings.last_vault,
+          vim_mode: !!state.settings.vim_mode,
+          graph_folders: state.settings.graph_folders || [],
+          sidebar_width: state.settings.sidebar_width ?? null,
+        },
+      });
+    } catch (e) {
+      console.warn('Could not save settings', e);
+    }
+  }, 300);
+}
+
+function applySettingsToUI() {
+  $('vim-toggle-state').textContent = state.settings.vim_mode ? 'ON' : 'OFF';
+  $('vim-toggle').classList.toggle('on', !!state.settings.vim_mode);
+  if (state.settings.sidebar_width) {
+    document.documentElement.style.setProperty('--sidebar-width', `${state.settings.sidebar_width}px`);
+  }
+}
+
+async function openThemeModal() {
+  const textarea = document.createElement('textarea');
+  textarea.className = 'theme-textarea';
+  textarea.spellcheck = false;
+  textarea.value = state.themeCss || (await invoke('get_theme'));
+  let path = '';
+  try {
+    path = await invoke('theme_file_path');
+  } catch (_) { /* ignore */ }
+  const wrap = document.createElement('div');
+  wrap.className = 'theme-modal-body';
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  hint.textContent = 'Edit the CSS variables to customize colors, typography, margins, paddings and more. Changes apply immediately when saved.';
+  const pathEl = document.createElement('div');
+  pathEl.className = 'theme-path';
+  pathEl.textContent = path ? `Theme file: ${path}` : '';
+  wrap.append(hint, textarea, pathEl);
+  await openModal({
+    title: 'Theme CSS',
+    body: wrap,
+    confirmText: 'Save & Apply',
+    cancelText: 'Close',
+    focusEl: textarea,
+    extraAction: {
+      label: 'Reset to Default',
+      onClick: async () => {
+        const css = await invoke('reset_theme');
+        textarea.value = css;
+        state.themeCss = css;
+        applyTheme(css);
+        toast('Theme reset to default');
+      },
+    },
+    onConfirm: async () => {
+      const css = textarea.value;
+      await invoke('save_theme', { css });
+      state.themeCss = css;
+      applyTheme(css);
+      toast('Theme applied');
+      return true;
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// File index, tree & explorer
+// ---------------------------------------------------------------------------
+
+function rebuildFileIndex() {
+  const files = [];
+  const folders = [];
+  const walk = (nodes) => {
+    for (const n of nodes || []) {
+      if (n.is_dir) {
+        folders.push(n.path);
+        walk(n.children || []);
+      } else {
+        files.push(n.path);
+      }
+    }
+  };
+  walk(state.tree);
+  state.filePaths = files;
+  state.folders = folders;
+  state.fileMapLower = new Map(files.map((p) => [p.toLowerCase(), p]));
+  state.folderSet = new Set(folders);
+}
+
+function iconSvg(kind) {
+  if (kind === 'folder') {
+    return '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.7 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>';
+  }
+  if (kind === 'md') {
+    return '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M5 2.8h6.2L15 6.6v10.6H5z"/><path d="M11 2.8v4h4"/><path d="M7.2 10h5.6M7.2 13h4"/></svg>';
+  }
+  if (kind === 'pdf') {
+    return '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 2.8h6.2L15 6.6v10.6H5z"/><path d="M7.2 12.5h5.6M7.2 9.5h5.6"/></svg>';
+  }
+  if (kind === 'image') {
+    return '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="14" height="12" rx="1.6"/><circle cx="7.3" cy="8.2" r="1.2"/><path d="m4 14 4-4 3 3 2-2 3 3"/></svg>';
+  }
+  return '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 2.8h6.2L15 6.6v10.6H5z"/><path d="M11 2.8v4h4"/></svg>';
+}
+
+function fileIconKind(path) {
+  if (/\.(md|markdown)$/i.test(path)) return 'md';
+  if (/\.pdf$/i.test(path)) return 'pdf';
+  if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(path)) return 'image';
+  return 'file';
+}
+
+function renderTree() {
+  const host = $('file-tree');
+  host.innerHTML = '';
+  if (!state.vaultPath) {
+    const msg = document.createElement('div');
+    msg.className = 'tree-placeholder clickable';
+    msg.textContent = 'Open a folder of markdown files to get started.';
+    msg.addEventListener('click', pickAndOpenVault);
+    host.appendChild(msg);
+    return;
+  }
+  if (!state.tree.length) {
+    const msg = document.createElement('div');
+    msg.className = 'tree-placeholder';
+    msg.textContent = 'This folder is empty. Create a note to get started.';
+    host.appendChild(msg);
+    return;
+  }
+
+  const activePath = activeTab()?.path || null;
+  const build = (nodes, container, depth) => {
+    for (const node of nodes) {
+      const row = document.createElement('div');
+      row.className = 'tree-row' + (node.is_dir ? ' folder' : ' file');
+      row.dataset.path = node.path;
+      row.dataset.dir = node.is_dir ? '1' : '0';
+      row.style.setProperty('--depth', depth);
+      if (node.is_dir) {
+        const collapsed = state.collapsed.has(node.path);
+        row.classList.toggle('collapsed', collapsed);
+        row.classList.toggle('selected', state.selectedFolder === node.path);
+        const chev = document.createElement('span');
+        chev.className = 'chevron';
+        chev.textContent = collapsed ? '▸' : '▾';
+        const icon = document.createElement('span');
+        icon.className = 'tree-icon folder-icon';
+        icon.innerHTML = iconSvg('folder');
+        const name = document.createElement('span');
+        name.className = 'tree-name';
+        name.textContent = node.name;
+        row.append(chev, icon, name);
+        container.appendChild(row);
+        if (!collapsed && node.children && node.children.length) {
+          const childrenWrap = document.createElement('div');
+          childrenWrap.className = 'tree-children';
+          build(node.children, childrenWrap, depth + 1);
+          container.appendChild(childrenWrap);
+        }
+      } else {
+        row.classList.toggle('active', node.path === activePath);
+        const icon = document.createElement('span');
+        const kind = fileIconKind(node.path);
+        icon.className = `tree-icon file-icon kind-${kind}`;
+        icon.innerHTML = iconSvg(kind);
+        const name = document.createElement('span');
+        name.className = 'tree-name';
+        name.textContent = node.name;
+        row.append(icon, name);
+        container.appendChild(row);
+      }
+    }
+  };
+  const frag = document.createDocumentFragment();
+  build(state.tree, frag, 0);
+  host.appendChild(frag);
+}
+
+function updateTreeActive() {
+  const activePath = activeTab()?.path || null;
+  document.querySelectorAll('#file-tree .tree-row.file').forEach((row) => {
+    row.classList.toggle('active', row.dataset.path === activePath);
+  });
+}
+
+function handleTreeClick(e) {
+  const row = e.target.closest('.tree-row');
+  if (!row) return;
+  const path = row.dataset.path;
+  if (row.dataset.dir === '1') {
+    if (state.collapsed.has(path)) state.collapsed.delete(path);
+    else state.collapsed.add(path);
+    state.selectedFolder = path;
+    renderTree();
+  } else {
+    state.selectedFolder = dirname(path);
+    openFile(path).catch((err) => toast(err?.message || String(err), 'error'));
+  }
+}
+
+function handleTreeContextMenu(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  const row = e.target.closest('.tree-row');
+  if (!row) {
+    showContextMenu(e.clientX, e.clientY, [
+      { label: 'New Note', onClick: () => createNoteIn('') },
+      { label: 'New Folder', onClick: () => createFolderIn('') },
+      { separator: true },
+      { label: 'Refresh', onClick: () => refreshTree() },
+    ]);
+    return;
+  }
+  const path = row.dataset.path;
+  const isDir = row.dataset.dir === '1';
+  if (isDir) {
+    showContextMenu(e.clientX, e.clientY, [
+      { label: 'New Note Here', onClick: () => createNoteIn(path) },
+      { label: 'New Subfolder', onClick: () => createFolderIn(path) },
+      { separator: true },
+      { label: 'Rename…', onClick: () => renamePathInteractive(path) },
+      { label: 'Delete', danger: true, onClick: () => deletePathInteractive(path) },
+    ]);
+  } else {
+    const kind = fileKind(path);
+    const items = [{ label: 'Open', onClick: () => openFile(path) }];
+    if (kind === 'other') {
+      items.push({
+        label: 'Open with Default App',
+        onClick: () => invoke('open_in_default_app', { root: state.vaultPath, rel: path }),
+      });
+    }
+    items.push(
+      {
+        label: 'Copy Wiki Link',
+        onClick: async () => {
+          await copyToClipboard(`[[${path}]]`);
+          toast(`Copied [[${path}]]`);
+        },
+      },
+      {
+        label: 'Copy Path',
+        onClick: async () => {
+          await copyToClipboard(path);
+          toast('Copied path');
+        },
+      },
+      { separator: true },
+      { label: 'Rename…', onClick: () => renamePathInteractive(path) },
+      { label: 'Delete', danger: true, onClick: () => deletePathInteractive(path) }
+    );
+    showContextMenu(e.clientX, e.clientY, items);
+  }
+}
+
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_e) { /* ignore */ }
+    ta.remove();
+  }
+}
+
+function validateEntryName(v, { requireMd = false, originalExt = '' } = {}) {
+  const norm = v.replace(/\\/g, '/');
+  if (norm.startsWith('/') || norm.endsWith('/')) return 'Path may not start or end with a slash.';
+  const segments = norm.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return 'Invalid path.';
+    if (/[<>:"|?*\u0000-\u001f]/.test(seg)) return 'Name contains invalid characters.';
+  }
+  const last = segments[segments.length - 1];
+  if (requireMd) {
+    if (!/\.[^.]+$/.test(last)) {
+      // Auto append .md in caller; allow.
+    } else if (!/\.(md|markdown)$/i.test(last)) {
+      return 'Notes must use the .md extension.';
+    }
+  }
+  return null;
+}
+
+async function createNoteIn(folder = '') {
+  if (!state.vaultPath) {
+    await pickAndOpenVault();
+    if (!state.vaultPath) return;
+  }
+  const value = await promptModal({
+    title: 'New note',
+    label: folder ? `File name in ${folder}/ (you can include a subpath)` : 'File name (you can include a subpath like subfolder/note.md)',
+    value: 'untitled.md',
+    confirmText: 'Create',
+    selectBase: true,
+    validate: (v) => validateEntryName(v, { requireMd: true }),
+  });
+  if (!value) return;
+  let relName = value.replace(/\\/g, '/');
+  const last = relName.split('/').pop();
+  if (!/\.[^.]+$/.test(last)) relName += '.md';
+  const rel = joinRel(folder || '', relName);
+  if (!rel) return;
+  try {
+    await invoke('create_file', { root: state.vaultPath, rel });
+    await refreshTree();
+    await openFile(rel);
+    if (folder) state.collapsed.delete(folder);
+    renderTree();
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+async function createFolderIn(folder = '') {
+  if (!state.vaultPath) {
+    await pickAndOpenVault();
+    if (!state.vaultPath) return;
+  }
+  const value = await promptModal({
+    title: 'New folder',
+    label: folder ? `Folder name in ${folder}/` : 'Folder name',
+    value: 'notes',
+    confirmText: 'Create',
+    validate: (v) => validateEntryName(v),
+  });
+  if (!value) return;
+  const rel = joinRel(folder || '', value.replace(/\\/g, '/'));
+  if (!rel) return;
+  try {
+    await invoke('create_dir', { root: state.vaultPath, rel });
+    await refreshTree();
+    state.collapsed.delete(rel);
+    if (folder) state.collapsed.delete(folder);
+    state.selectedFolder = rel;
+    renderTree();
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+async function renamePathInteractive(path) {
+  const base = basename(path);
+  const dir = dirname(path);
+  const isFile = state.filePaths.includes(path);
+  const originalExtMatch = /\.[^.]+$/.exec(base);
+  const newName = await promptModal({
+    title: isFile ? 'Rename file' : 'Rename folder',
+    label: isFile ? 'New name' : 'New folder name',
+    value: base,
+    confirmText: 'Rename',
+    selectBase: isFile,
+    validate: (v) => {
+      const norm = v.replace(/\\/g, '/');
+      if (norm.includes('/')) return 'Name may not contain slashes.';
+      if (!norm || norm === '.' || norm === '..') return 'Invalid name.';
+      if (/[<>:"|?*\u0000-\u001f]/.test(norm)) return 'Name contains invalid characters.';
+      return null;
+    },
+  });
+  if (!newName) return;
+  let finalName = newName;
+  if (isFile && originalExtMatch && !/\.[^.]+$/.test(finalName)) {
+    finalName += originalExtMatch[0];
+  }
+  if (finalName === base) return;
+  const to = joinRel(dir, finalName);
+  try {
+    await invoke('rename_path', { root: state.vaultPath, from: path, to });
+    applyRenameToState(path, to);
+    await refreshTree();
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+function updateGraphFoldersAfterRename(from, to) {
+  const folders = state.settings.graph_folders || [];
+  if (!folders.length) return;
+  let changed = false;
+  const next = [];
+  for (const f of folders) {
+    if (f === from) { next.push(to); changed = true; }
+    else if (f.startsWith(from + '/')) { next.push(to + f.slice(from.length)); changed = true; }
+    else next.push(f);
+  }
+  if (changed) {
+    state.settings.graph_folders = Array.from(new Set(next));
+    saveSettingsSoon();
+  }
+}
+
+function applyRenameToState(from, to) {
+  // Collapsed folders
+  const newCollapsed = new Set();
+  for (const c of state.collapsed) {
+    if (c === from) newCollapsed.add(to);
+    else if (c.startsWith(from + '/')) newCollapsed.add(to + c.slice(from.length));
+    else newCollapsed.add(c);
+  }
+  state.collapsed = newCollapsed;
+  if (state.selectedFolder === from) state.selectedFolder = to;
+  else if (state.selectedFolder.startsWith(from + '/')) state.selectedFolder = to + state.selectedFolder.slice(from.length);
+  updateGraphFoldersAfterRename(from, to);
+  // Open tabs
+  let pdfToRefresh = null;
+  for (const tab of state.tabs) {
+    let newPath = null;
+    if (tab.path === from) newPath = to;
+    else if (tab.path.startsWith(from + '/')) newPath = to + tab.path.slice(from.length);
+    if (newPath) {
+      tab.path = newPath;
+      tab.title = tabTitleForPath(newPath);
+      if (tab.kind === 'pdf') pdfToRefresh = tab;
+    }
+  }
+  if (pdfToRefresh && activeTab() === pdfToRefresh) {
+    state.pdfViewer?.close();
+    showPdfTab(pdfToRefresh);
+  }
+  renderTabs();
+  updateTreeActive();
+  updateStatus();
+  if (currentNotePath()) state.editor?.refreshPreview();
+}
+
+async function deletePathInteractive(path) {
+  const isDir = !state.filePaths.includes(path);
+  const name = basename(path);
+  const ok = await confirmModal({
+    title: isDir ? 'Delete folder' : 'Delete file',
+    message: isDir
+      ? `Delete the folder "${name}" and everything inside it? This cannot be undone.`
+      : `Delete "${name}"? This cannot be undone.`,
+    confirmText: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await invoke('delete_path', { root: state.vaultPath, rel: path });
+    // Close tabs that lived inside the deleted path.
+    const matching = state.tabs.filter((t) => t.path === path || t.path.startsWith(path + '/'));
+    for (const tab of matching) {
+      await closeTab(tab, { skipSave: true });
+    }
+    if (state.selectedFolder === path || state.selectedFolder.startsWith(path + '/')) state.selectedFolder = '';
+    for (const c of Array.from(state.collapsed)) {
+      if (c === path || c.startsWith(path + '/')) state.collapsed.delete(c);
+    }
+    state.settings.graph_folders = (state.settings.graph_folders || []).filter(
+      (f) => f !== path && !f.startsWith(path + '/')
+    );
+    saveSettingsSoon();
+    await refreshTree();
+    updateStatus();
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+async function refreshTree() {
+  if (!state.vaultPath) return;
+  let tree;
+  try {
+    tree = await invoke('list_tree', { root: state.vaultPath });
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+    return;
+  }
+  state.tree = tree;
+  rebuildFileIndex();
+  if ((state.settings.graph_folders || []).length) {
+    const existing = state.settings.graph_folders.filter((f) => state.folderSet.has(f));
+    if (existing.length !== state.settings.graph_folders.length) {
+      state.settings.graph_folders = existing;
+      saveSettingsSoon();
+    }
+  }
+  renderTree();
+  state.editor?.refreshPreview();
+  if (state.sidebarView === 'graph') {
+    refreshGraphScopeUI();
+    refreshGraph();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tabs, documents & autosave
+// ---------------------------------------------------------------------------
+
+function createTabRecord(path, kind, content) {
+  const savedContent = kind === 'md' ? content : '';
+  return {
+    id: nextTabId++,
+    path,
+    kind,
+    title: tabTitleForPath(path),
+    content,
+    savedContent,
+    dirty: false,
+    state: null,
+    stateVim: undefined,
+    selection: null,
+    scrollTop: 0,
+    saveTimer: null,
+    saving: false,
+    pendingSave: false,
+  };
+}
+
+function showPdfTab(tab) {
+  if (!state.pdfViewer || !state.vaultPath) return;
+  state.pdfViewer.show(
+    tab,
+    invoke('read_file_bytes', { root: state.vaultPath, rel: tab.path })
+  );
+}
+
+function renderTabs() {
+  const host = $('tabs');
+  host.innerHTML = '';
+  for (const tab of state.tabs) {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '');
+    el.dataset.tabId = tab.id;
+    el.title = tab.path;
+    el.setAttribute('role', 'tab');
+    const icon = document.createElement('span');
+    icon.className = 'tab-icon kind-' + tab.kind;
+    icon.textContent = tab.kind === 'pdf' ? 'PDF' : 'Md';
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = tab.title;
+    const dirty = document.createElement('span');
+    dirty.className = 'tab-dirty';
+    dirty.textContent = '●';
+    dirty.hidden = !tab.dirty;
+    const close = document.createElement('button');
+    close.className = 'tab-close';
+    close.innerHTML = '×';
+    close.title = 'Close tab (⌘W)';
+    close.setAttribute('aria-label', 'Close tab');
+    close.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeTab(tab);
+    });
+    el.append(icon, title, dirty, close);
+    el.addEventListener('click', () => {
+      activateTab(tab.id).catch((err) => toast(err?.message || String(err), 'error'));
+    });
+    el.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeTab(tab);
+      }
+    });
+    host.appendChild(el);
+  }
+  const activeEl = host.querySelector('.tab.active');
+  if (activeEl) activeEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  $('tab-add-btn').hidden = !state.vaultPath;
+}
+
+function updateTabDirtyDot(tab) {
+  const el = document.querySelector(`.tab[data-tab-id="${tab.id}"] .tab-dirty`);
+  if (el) el.hidden = !tab.dirty;
+}
+
+function setTabDirty(tab, dirty) {
+  if (!!tab.dirty === !!dirty) {
+    updateStatusSave();
+    return;
+  }
+  tab.dirty = !!dirty;
+  updateTabDirtyDot(tab);
+  updateStatusSave();
+}
+
+function scheduleSave(tab) {
+  if (tab.saveTimer) clearTimeout(tab.saveTimer);
+  tab.saveTimer = setTimeout(() => {
+    tab.saveTimer = null;
+    saveTab(tab);
+  }, 600);
+  updateStatusSave();
+}
+
+async function saveTab(tab, { force = false } = {}) {
+  if (!tab || tab.kind !== 'md' || !state.vaultPath) return;
+  if (tab.saveTimer) {
+    clearTimeout(tab.saveTimer);
+    tab.saveTimer = null;
+  }
+  if (tab.saving) {
+    tab.pendingSave = true;
+    return;
+  }
+  const snapshot = tab.content;
+  if (snapshot === tab.savedContent) {
+    if (!force) setTabDirty(tab, false);
+    updateStatusSave();
+    return;
+  }
+  tab.saving = true;
+  updateStatusSave();
+  try {
+    await invoke('write_file', { root: state.vaultPath, rel: tab.path, content: snapshot });
+    tab.savedContent = snapshot;
+    const stillDirty = tab.content !== snapshot;
+    tab.dirty = stillDirty;
+    updateTabDirtyDot(tab);
+    if (stillDirty && !tab.saveTimer) scheduleSave(tab);
+    if (state.sidebarView === 'graph') scheduleGraphReload();
+  } catch (e) {
+    toast(`Could not save ${tab.path}: ${e?.message || e}`, 'error');
+  } finally {
+    tab.saving = false;
+    updateStatusSave();
+    if (tab.pendingSave) {
+      tab.pendingSave = false;
+      saveTab(tab);
+    }
+  }
+}
+
+async function saveActiveTab() {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'md') return;
+  tab.content = state.editor.getContent();
+  await saveTab(tab, { force: true });
+}
+
+async function saveAllTabs() {
+  const mdTabs = state.tabs.filter((t) => t.kind === 'md');
+  await Promise.all(mdTabs.map((t) => saveTab(t)));
+}
+
+function onEditorDocChanged() {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'md') return;
+  tab.content = state.editor.getContent();
+  const dirty = tab.content !== tab.savedContent;
+  setTabDirty(tab, dirty);
+  if (dirty) scheduleSave(tab);
+  else if (tab.saveTimer) {
+    clearTimeout(tab.saveTimer);
+    tab.saveTimer = null;
+    updateStatusSave();
+  }
+  if (state.sidebarView === 'graph') scheduleGraphReload();
+}
+
+function onEditorCursorChanged() {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'md' || state.sidebarView === 'graph' || !state.vaultPath) return;
+  const info = state.editor.getCursorInfo();
+  $('status-cursor').textContent = `Ln ${info.line}, Col ${info.col}${info.selected ? ` · ${info.selected} selected` : ''}`;
+  $('status-words').textContent = `${info.words} word${info.words === 1 ? '' : 's'}`;
+  updateVimStatus();
+}
+
+function displayActiveTab() {
+  const tab = activeTab();
+  if (tab && tab.kind === 'md') {
+    state.pdfViewer?.close();
+    state.editor.showTab(tab);
+    state.editor.refreshPreview();
+  } else if (tab && tab.kind === 'pdf') {
+    showPdfTab(tab);
+  } else {
+    state.pdfViewer?.close();
+  }
+}
+
+async function openFile(path, opts = {}) {
+  if (!state.vaultPath) return null;
+  path = normalizeRel(path);
+  const existing = state.tabs.find((t) => t.path === path);
+  if (existing) {
+    await activateTab(existing.id);
+    return existing;
+  }
+  const kind = fileKind(path);
+  if (kind === 'other') {
+    try {
+      await invoke('open_in_default_app', { root: state.vaultPath, rel: path });
+    } catch (e) {
+      toast(e?.message || String(e), 'error');
+    }
+    return null;
+  }
+  if (kind === 'pdf') {
+    const tab = createTabRecord(path, 'pdf', '');
+    state.tabs.push(tab);
+    renderTabs();
+    await activateTab(tab.id);
+    return tab;
+  }
+  let content;
+  try {
+    content = await invoke('read_file', { root: state.vaultPath, rel: path });
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+    return null;
+  }
+  content = content.replace(/\r\n?/g, '\n');
+  const tab = createTabRecord(path, 'md', content);
+  state.tabs.push(tab);
+  renderTabs();
+  await activateTab(tab.id);
+  return tab;
+}
+
+async function activateTab(id) {
+  const tab = state.tabs.find((t) => t.id === id);
+  if (!tab) return;
+  if (state.sidebarView === 'graph') {
+    state.sidebarView = 'files';
+    updateSidebarTabsUI();
+  }
+  const prev = activeTab();
+  if (prev && prev.kind === 'md' && prev.id !== id) {
+    state.editor.saveTabState(prev);
+  }
+  if (prev && prev.kind === 'md' && prev.id === id && state.editor.currentTabId === id) {
+    // Already displayed; just make sure relevant views are visible.
+    syncMainVisibility();
+    state.editor.focus();
+    renderTabs();
+    updateTreeActive();
+    updateStatus();
+    return;
+  }
+  state.activeTabId = id;
+  syncMainVisibility();
+  displayActiveTab();
+  renderTabs();
+  updateTreeActive();
+  updateToolbarVisibility();
+  updateStatus();
+  if (tab.kind === 'md') state.editor.focus();
+}
+
+async function closeTab(tabOrId, { skipSave = false } = {}) {
+  const tab = typeof tabOrId === 'object' ? tabOrId : state.tabs.find((t) => t.id === tabOrId);
+  if (!tab) return;
+  if (tab.saveTimer) {
+    clearTimeout(tab.saveTimer);
+    tab.saveTimer = null;
+  }
+  if (!skipSave && tab.kind === 'md' && tab.content !== tab.savedContent) {
+    try {
+      await saveTab(tab, { force: true });
+    } catch (_) { /* saveTab reports via toast */ }
+  }
+  const idx = state.tabs.indexOf(tab);
+  if (idx === -1) return;
+  const wasActive = state.activeTabId === tab.id;
+  state.tabs.splice(idx, 1);
+  if (!wasActive) {
+    renderTabs();
+    updateStatus();
+    return;
+  }
+  const graphOpen = state.sidebarView === 'graph';
+  state.activeTabId = null;
+  const next = state.tabs[idx] || state.tabs[idx - 1] || null;
+  if (next) {
+    if (graphOpen) {
+      state.activeTabId = next.id;
+      renderTabs();
+      updateTreeActive();
+      updateStatus();
+    } else {
+      await activateTab(next.id);
+    }
+  } else {
+    renderTabs();
+    syncMainVisibility();
+    updateTreeActive();
+    updateToolbarVisibility();
+    updateStatus();
+  }
+}
+
+async function closeActiveTab() {
+  const tab = activeTab();
+  if (tab) await closeTab(tab);
+}
+
+async function reloadActiveTab() {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'md' || !state.vaultPath) return;
+  try {
+    let content = await invoke('read_file', { root: state.vaultPath, rel: tab.path });
+    content = content.replace(/\r\n?/g, '\n');
+    tab.savedContent = content;
+    tab.content = content;
+    state.editor.setContent(content);
+    setTabDirty(tab, false);
+    toast(`Reloaded ${tab.path}`);
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Wikilinks, links & images
+// ---------------------------------------------------------------------------
+
+function resolveWikilink(rawTarget, fromPath = currentNotePath()) {
+  const cleaned = String(rawTarget || '')
+    .split('|')[0]
+    .split('#')[0]
+    .trim()
+    .replace(/\\/g, '/');
+  if (!cleaned) return { exists: false, path: null, target: '' };
+  const normalized = normalizeRel(cleaned);
+  if (!normalized) return { exists: false, path: null, target: '' };
+  const candidates = [normalized];
+  const last = normalized.split('/').pop();
+  if (!/\.[A-Za-z0-9]+$/.test(last)) {
+    candidates.push(`${normalized}.md`, `${normalized}.markdown`);
+  }
+  const tryPath = (p) => {
+    if (!p) return null;
+    return state.fileMapLower.get(p.toLowerCase()) || null;
+  };
+  for (const c of candidates) {
+    const hit = tryPath(c);
+    if (hit) return { exists: true, path: hit, target: c };
+  }
+  const fromDir = fromPath ? dirname(fromPath) : '';
+  if (fromDir) {
+    for (const c of candidates) {
+      const joined = joinRel(fromDir, c);
+      const hit = tryPath(joined);
+      if (hit) return { exists: true, path: hit, target: joined };
+    }
+  }
+  for (const c of candidates) {
+    const base = c.split('/').pop().toLowerCase();
+    const matches = state.filePaths.filter((p) => p.split('/').pop().toLowerCase() === base);
+    if (matches.length === 1) return { exists: true, path: matches[0], target: matches[0] };
+    const suffix = '/' + c.toLowerCase();
+    const suffixMatches = state.filePaths.filter((p) => p.toLowerCase().endsWith(suffix));
+    if (suffixMatches.length === 1) return { exists: true, path: suffixMatches[0], target: suffixMatches[0] };
+  }
+  return { exists: false, path: null, target: normalized };
+}
+
+function resolveImage(src, fromPath) {
+  if (!src) return null;
+  if (/^(https?:|data:|asset:|blob:)/i.test(src)) return src;
+  if (!state.vaultPath) return src;
+  let decoded = src;
+  try { decoded = decodeURI(src); } catch (_) { /* ignore */ }
+  const dir = fromPath ? dirname(fromPath) : '';
+  const rel = joinRel(dir, decoded);
+  if (!rel) return src;
+  return convertFileSrc(joinOsPath(state.vaultPath, rel));
+}
+
+async function handleOpenWikilink(rawTarget) {
+  if (!state.vaultPath) return;
+  const target = String(rawTarget || '').trim();
+  if (!target) return;
+  const fromPath = currentNotePath();
+  const info = resolveWikilink(target, fromPath);
+  if (info.exists) {
+    await openFile(info.path);
+    return;
+  }
+  const pathPart = target.split('|')[0].split('#')[0].trim().replace(/\\/g, '/');
+  const hasOtherExt = /\.[A-Za-z0-9]+$/.test(pathPart) && !/\.(md|markdown)$/i.test(pathPart);
+  if (hasOtherExt) {
+    toast(`File not found: ${target}`, 'error');
+    return;
+  }
+  const withExt = /\.(md|markdown)$/i.test(pathPart) ? pathPart : `${pathPart}.md`;
+  const rel = pathPart.includes('/') ? normalizeRel(withExt) : joinRel(dirname(fromPath || ''), withExt);
+  if (!rel) {
+    toast(`Invalid link target: ${target}`, 'error');
+    return;
+  }
+  const ok = await confirmModal({
+    title: 'Note not found',
+    message: `"${target}" does not exist yet. Create it?`,
+    confirmText: 'Create note',
+    danger: false,
+  });
+  if (!ok) return;
+  try {
+    await invoke('create_file', { root: state.vaultPath, rel });
+    await refreshTree();
+    await openFile(rel);
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+async function handleOpenLink(rawHref) {
+  if (!rawHref) return;
+  const href = String(rawHref).trim();
+  if (!href) return;
+  if (/^(https?:|mailto:)/i.test(href)) {
+    try {
+      await invoke('open_url', { url: href });
+    } catch (e) {
+      toast(e?.message || String(e), 'error');
+    }
+    return;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) {
+    toast(`Unsupported link: ${href}`, 'error');
+    return;
+  }
+  const withoutAnchor = href.split('#')[0];
+  if (!withoutAnchor) return;
+  let decoded = withoutAnchor;
+  try { decoded = decodeURI(withoutAnchor); } catch (_) { /* ignore */ }
+  const fromDir = dirname(currentNotePath() || '');
+  let rel;
+  if (decoded.startsWith('/')) rel = normalizeRel(decoded.replace(/^\/+/, ''));
+  else rel = joinRel(fromDir, decoded);
+  if (!rel) return;
+  const actual = state.fileMapLower.get(rel.toLowerCase());
+  if (!actual) {
+    toast(`File not found: ${rel}`, 'error');
+    return;
+  }
+  await openFile(actual);
+}
+
+async function requestLinkInsert() {
+  if (!state.vaultPath) return;
+  const url = await promptModal({
+    title: 'Insert link',
+    label: 'URL or path (relative paths resolve from the current note)',
+    placeholder: 'https://example.com or other-note.md',
+    confirmText: 'Insert',
+  });
+  if (url) state.editor.insertLink(url);
+}
+
+async function requestWikilinkInsert() {
+  if (!state.vaultPath) return;
+  const target = await promptModal({
+    title: 'Link to note or file',
+    label: 'Path — e.g. filename.md or subfolder/filename.pdf (use | for a custom label)',
+    placeholder: 'filename.md',
+    confirmText: 'Insert link',
+  });
+  if (target) state.editor.insertWikilink(target);
+}
+
+const editorCallbacks = {
+  resolveWikilink: (target) => resolveWikilink(target, currentNotePath()),
+  resolveImage: (src) => resolveImage(src, currentNotePath()),
+  onOpenWikilink: (target) => {
+    handleOpenWikilink(target).catch((e) => toast(e?.message || String(e), 'error'));
+  },
+  onOpenLink: (href) => {
+    handleOpenLink(href).catch((e) => toast(e?.message || String(e), 'error'));
+  },
+  onOpenExternal: (href) => {
+    handleOpenLink(href).catch((e) => toast(e?.message || String(e), 'error'));
+  },
+  onRequestLink: () => {
+    requestLinkInsert();
+  },
+  onDocChanged: () => onEditorDocChanged(),
+  onCursorChanged: () => onEditorCursorChanged(),
+  onVimMode: (mode) => {
+    state.vimModeLabel = mode;
+    updateVimStatus();
+  },
+  onSave: () => {
+    saveActiveTab();
+  },
+  onCloseTab: () => {
+    closeActiveTab();
+  },
+  onReloadTab: () => {
+    reloadActiveTab();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Graph
+// ---------------------------------------------------------------------------
+
+function initGraph() {
+  state.graphView = new GraphView({
+    canvas: $('graph-canvas'),
+    container: $('graph-canvas-wrap'),
+    emptyEl: $('graph-empty'),
+    onOpenNode: (id) => {
+      openFile(id).catch((e) => toast(e?.message || String(e), 'error'));
+    },
+  });
+}
+
+function graphScopeSummary() {
+  const folders = state.settings.graph_folders || [];
+  if (!folders.length) return 'whole vault';
+  if (folders.length === 1) return `folder: ${folders[0]}`;
+  return `${folders.length} folders`;
+}
+
+function refreshGraphScopeUI() {
+  const host = $('graph-scope');
+  host.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'graph-scope-title';
+  title.textContent = 'Graph scope';
+  const hint = document.createElement('div');
+  hint.className = 'graph-scope-hint';
+  hint.textContent = 'Show the whole folder (with all subfolders) or pick specific subfolders to include.';
+  host.append(title, hint);
+  if (!state.vaultPath) return;
+
+  const selected = state.settings.graph_folders || [];
+  const applyScope = (next) => {
+    state.settings.graph_folders = next;
+    saveSettingsSoon();
+    refreshGraphScopeUI();
+    refreshGraph();
+  };
+
+  const allWrap = document.createElement('label');
+  allWrap.className = 'scope-row scope-all';
+  const allCb = document.createElement('input');
+  allCb.type = 'checkbox';
+  allCb.checked = selected.length === 0;
+  allCb.addEventListener('change', () => {
+    if (allCb.checked) applyScope([]);
+    else if (selected.length === 0) allCb.checked = true;
+    else applyScope([]);
+  });
+  const allText = document.createElement('span');
+  allText.textContent = 'Whole folder';
+  allWrap.append(allCb, allText);
+  host.appendChild(allWrap);
+
+  if (!state.folders.length) {
+    const none = document.createElement('div');
+    none.className = 'graph-scope-empty';
+    none.textContent = 'No subfolders in this vault.';
+    host.appendChild(none);
+    return;
+  }
+
+  const subhead = document.createElement('div');
+  subhead.className = 'graph-scope-subhead';
+  subhead.textContent = 'Select subfolders';
+  host.appendChild(subhead);
+
+  const list = document.createElement('div');
+  list.className = 'scope-list';
+  for (const folder of state.folders) {
+    const depth = folder.split('/').length - 1;
+    const row = document.createElement('label');
+    row.className = 'scope-row';
+    row.style.setProperty('--depth', depth);
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    const included = selected.length > 0 && selected.some((s) => folder === s || folder.startsWith(s + '/'));
+    const implied = selected.length > 0 && selected.some((s) => s !== folder && folder.startsWith(s + '/'));
+    cb.checked = included;
+    cb.disabled = implied;
+    cb.addEventListener('change', () => {
+      let next = [...(state.settings.graph_folders || [])];
+      if (cb.checked) {
+        if (next.length === 0) next = [folder];
+        else if (!next.includes(folder)) next.push(folder);
+      } else {
+        next = next.filter((f) => f !== folder);
+      }
+      applyScope(next);
+    });
+    const text = document.createElement('span');
+    text.className = 'scope-name';
+    text.textContent = basename(folder);
+    const pathHint = document.createElement('span');
+    pathHint.className = 'scope-path';
+    pathHint.textContent = depth > 0 ? folder : '';
+    row.append(cb, text);
+    if (depth > 0) row.appendChild(pathHint);
+    list.appendChild(row);
+  }
+  host.appendChild(list);
+}
+
+function scheduleGraphReload() {
+  if (graphReloadTimer) clearTimeout(graphReloadTimer);
+  graphReloadTimer = setTimeout(() => {
+    graphReloadTimer = null;
+    if (state.sidebarView === 'graph') refreshGraph();
+  }, 650);
+}
+
+async function refreshGraph() {
+  graphReloadTimer = null;
+  if (!state.vaultPath || state.sidebarView !== 'graph') return;
+  const seq = ++graphSeq;
+  let data;
+  try {
+    data = await invoke('scan_graph', {
+      root: state.vaultPath,
+      folders: state.settings.graph_folders || [],
+    });
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+    return;
+  }
+  if (seq !== graphSeq || state.sidebarView !== 'graph') return;
+  state.graphData = data;
+  state.graphView.setData(data);
+  const n = data.nodes.length;
+  const e = data.edges.length;
+  $('graph-counts').textContent = `${n} note${n === 1 ? '' : 's'} · ${e} link${e === 1 ? '' : 's'} · ${graphScopeSummary()}`;
+  $('graph-empty').hidden = n > 0;
+  if (n === 0) {
+    $('graph-empty-sub').textContent =
+      (state.settings.graph_folders || []).length > 0
+        ? 'No markdown notes in the selected subfolders. Pick another folder or choose “Whole folder”.'
+        : 'Create a note and link it with [[filename.md]] to see connections.';
+  }
+  updateStatus();
+}
+
+// ---------------------------------------------------------------------------
+// View switching, status bar & empty state
+// ---------------------------------------------------------------------------
+
+function updateSidebarTabsUI() {
+  document.querySelectorAll('.side-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === state.sidebarView);
+  });
+  $('explorer-pane').hidden = state.sidebarView !== 'files';
+  $('graph-pane').hidden = state.sidebarView !== 'graph';
+}
+
+function updateToolbarVisibility() {
+  const graphOpen = state.vaultPath && state.sidebarView === 'graph';
+  const tab = activeTab();
+  const show = !!state.vaultPath && !graphOpen && tab && tab.kind === 'md';
+  $('toolbar').hidden = !show;
+}
+
+function syncMainVisibility() {
+  const hasVault = !!state.vaultPath;
+  const graphOpen = hasVault && state.sidebarView === 'graph';
+  const tab = activeTab();
+  const showEditor = !graphOpen && hasVault && tab && tab.kind === 'md';
+  const showPdf = !graphOpen && hasVault && tab && tab.kind === 'pdf';
+  const showEmpty = !graphOpen && (!hasVault || !tab);
+  $('graph-view').hidden = !graphOpen;
+  $('editor-scroll').hidden = !showEditor;
+  $('pdf-view').hidden = !showPdf;
+  $('empty-state').hidden = !showEmpty;
+  $('tab-bar').hidden = !hasVault;
+  if (!showPdf) state.pdfViewer?.close();
+  if (showEmpty) renderEmptyState();
+  state.graphView?.setVisible(graphOpen);
+  updateToolbarVisibility();
+  $('tab-add-btn').hidden = !hasVault;
+}
+
+function setSidebarView(view) {
+  if (view === 'graph' && !state.vaultPath) {
+    toast('Open a folder first to view its knowledge graph.');
+    return;
+  }
+  if (state.sidebarView === view) return;
+  const prevTab = activeTab();
+  if (view === 'graph' && prevTab && prevTab.kind === 'md' && state.editor.currentTabId === prevTab.id) {
+    state.editor.saveTabState(prevTab);
+  }
+  state.sidebarView = view;
+  updateSidebarTabsUI();
+  if (view === 'graph') {
+    syncMainVisibility();
+    refreshGraphScopeUI();
+    refreshGraph();
+    hideContextMenu();
+  } else {
+    if (state.vaultPath) displayActiveTab();
+    syncMainVisibility();
+    updateStatus();
+    if (activeTab()?.kind === 'md') state.editor.focus();
+  }
+}
+
+function renderEmptyState() {
+  const host = $('empty-state');
+  host.innerHTML = '';
+  if (!state.vaultPath) {
+    const wrap = document.createElement('div');
+    wrap.className = 'welcome';
+    const mark = document.createElement('div');
+    mark.className = 'welcome-mark';
+    mark.textContent = 'Y';
+    const title = document.createElement('h1');
+    title.textContent = 'Yttrium';
+    const sub = document.createElement('p');
+    sub.textContent =
+      'A tiny, fast markdown knowledge system. Open any folder of markdown files to write with live preview, link notes with [[filename.md]], use vim keybindings, and explore your knowledge graph.';
+    const btn = document.createElement('button');
+    btn.className = 'btn primary big';
+    btn.textContent = 'Open a folder';
+    btn.addEventListener('click', pickAndOpenVault);
+    const hint = document.createElement('div');
+    hint.className = 'welcome-hint';
+    hint.textContent = '⌘O to open a folder';
+    wrap.append(mark, title, sub, btn, hint);
+    host.appendChild(wrap);
+  } else {
+    const wrap = document.createElement('div');
+    wrap.className = 'empty-vault';
+    const title = document.createElement('h2');
+    title.textContent = 'No note open';
+    const sub = document.createElement('p');
+    sub.textContent =
+      'Create a new note or choose a file in the sidebar. Link notes together with [[filename.md]] and click the Graph tab in the sidebar to see connections.';
+    const actions = document.createElement('div');
+    actions.className = 'empty-actions';
+    const newBtn = document.createElement('button');
+    newBtn.className = 'btn primary';
+    newBtn.textContent = '+ New note';
+    newBtn.addEventListener('click', () => createNoteIn(state.selectedFolder || ''));
+    const openBtn = document.createElement('button');
+    openBtn.className = 'btn';
+    openBtn.textContent = 'Open another folder';
+    openBtn.addEventListener('click', pickAndOpenVault);
+    actions.append(newBtn, openBtn);
+    wrap.append(title, sub, actions);
+    host.appendChild(wrap);
+  }
+}
+
+function updateVimStatus() {
+  const badge = $('status-vim-mode');
+  const tab = activeTab();
+  const show =
+    !!state.vaultPath &&
+    state.sidebarView !== 'graph' &&
+    !!state.settings.vim_mode &&
+    tab &&
+    tab.kind === 'md';
+  if (!show) {
+    badge.hidden = true;
+    badge.textContent = '';
+    return;
+  }
+  badge.hidden = false;
+  badge.textContent = state.vimModeLabel || 'NORMAL';
+  badge.dataset.mode = (state.vimModeLabel || 'NORMAL').toLowerCase();
+}
+
+function updateStatusSave() {
+  if (state.sidebarView === 'graph' || !state.vaultPath) return;
+  const tab = activeTab();
+  const saveEl = $('status-save');
+  const dirtyDot = $('status-dirty');
+  if (!tab || tab.kind !== 'md') {
+    saveEl.textContent = '';
+    dirtyDot.hidden = true;
+    return;
+  }
+  dirtyDot.hidden = !tab.dirty;
+  saveEl.textContent = tab.saving ? 'Saving…' : tab.dirty ? 'Unsaved' : 'Saved';
+}
+
+function updateStatus() {
+  const tab = activeTab();
+  const fileEl = $('status-file');
+  const dirtyDot = $('status-dirty');
+  const cursorEl = $('status-cursor');
+  const wordsEl = $('status-words');
+  const saveEl = $('status-save');
+  const graphOpen = state.vaultPath && state.sidebarView === 'graph';
+  if (graphOpen) {
+    fileEl.textContent = 'Knowledge graph';
+    dirtyDot.hidden = true;
+    cursorEl.textContent = '';
+    wordsEl.textContent = state.graphData
+      ? `${state.graphData.nodes.length} note${state.graphData.nodes.length === 1 ? '' : 's'} · ${state.graphData.edges.length} link${state.graphData.edges.length === 1 ? '' : 's'}`
+      : '';
+    saveEl.textContent = state.vaultPath || '';
+  } else if (!tab) {
+    fileEl.textContent = state.vaultPath ? vaultDisplayName() : '';
+    dirtyDot.hidden = true;
+    cursorEl.textContent = '';
+    wordsEl.textContent = '';
+    saveEl.textContent = '';
+  } else {
+    fileEl.textContent = tab.path;
+    if (tab.kind === 'md') {
+      updateStatusSave();
+      onEditorCursorChanged();
+    } else {
+      dirtyDot.hidden = true;
+      cursorEl.textContent = '';
+      wordsEl.textContent = '';
+      saveEl.textContent = '';
+    }
+  }
+  updateVimStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Vault operations
+// ---------------------------------------------------------------------------
+
+async function pickAndOpenVault() {
+  let folder;
+  try {
+    folder = await invoke('pick_folder');
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+    return;
+  }
+  if (!folder) return;
+  try {
+    await openVault(folder);
+  } catch (e) {
+    toast(e?.message || String(e), 'error');
+  }
+}
+
+async function openVault(folder) {
+  let tree;
+  try {
+    tree = await invoke('list_tree', { root: folder });
+  } catch (e) {
+    throw new Error(e?.message || String(e));
+  }
+  await saveAllTabs();
+  for (const tab of state.tabs) {
+    if (tab.saveTimer) clearTimeout(tab.saveTimer);
+  }
+  hideContextMenu();
+  state.pdfViewer?.close();
+  state.vaultPath = folder;
+  state.tree = tree;
+  rebuildFileIndex();
+  state.tabs = [];
+  state.activeTabId = null;
+  state.collapsed.clear();
+  state.selectedFolder = '';
+  state.graphData = null;
+  state.sidebarView = 'files';
+  state.editor.currentTabId = null;
+  state.editor.lastCm = null;
+  if ((state.settings.graph_folders || []).length) {
+    state.settings.graph_folders = state.settings.graph_folders.filter((f) => state.folderSet.has(f));
+  }
+  state.settings.last_vault = folder;
+  saveSettingsSoon();
+  $('vault-name').textContent = vaultDisplayName();
+  $('vault-name').title = folder;
+  updateSidebarTabsUI();
+  renderTabs();
+  renderTree();
+  syncMainVisibility();
+  updateStatus();
+  updateVimStatus();
+}
+
+async function closeAllTabsAndShowWelcome() {
+  state.vaultPath = null;
+  state.tree = [];
+  state.filePaths = [];
+  state.folders = [];
+  state.fileMapLower = new Map();
+  state.folderSet = new Set();
+  state.tabs = [];
+  state.activeTabId = null;
+  state.settings.last_vault = null;
+  saveSettingsSoon();
+  $('vault-name').textContent = 'No folder opened';
+  $('vault-name').title = 'No folder opened';
+  renderTabs();
+  renderTree();
+  syncMainVisibility();
+  updateStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Vim toggle, sidebar sizing & events
+// ---------------------------------------------------------------------------
+
+function updateVimToggleUI() {
+  $('vim-toggle-state').textContent = state.settings.vim_mode ? 'ON' : 'OFF';
+  $('vim-toggle').classList.toggle('on', !!state.settings.vim_mode);
+  updateVimStatus();
+}
+
+function setVimEnabled(enabled, { persist = true } = {}) {
+  state.settings.vim_mode = !!enabled;
+  state.editor.setVimEnabled(!!enabled);
+  const tab = activeTab();
+  if (tab && tab.kind === 'md') {
+    tab.stateVim = !!enabled;
+    tab.state = state.editor.view.state;
+  }
+  updateVimToggleUI();
+  if (persist) saveSettingsSoon();
+}
+
+function installSidebarResizer() {
+  const resizer = $('resizer');
+  resizer.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    resizer.setPointerCapture?.(e.pointerId);
+    const startX = e.clientX;
+    const startWidth = $('sidebar').getBoundingClientRect().width;
+    const onMove = (ev) => {
+      const w = Math.max(170, Math.min(520, startWidth + ev.clientX - startX));
+      state._resizingWidth = Math.round(w);
+      document.documentElement.style.setProperty('--sidebar-width', `${state._resizingWidth}px`);
+    };
+    const onUp = () => {
+      resizer.removeEventListener('pointermove', onMove);
+      resizer.removeEventListener('pointerup', onUp);
+      resizer.removeEventListener('pointercancel', onUp);
+      if (state._resizingWidth) {
+        state.settings.sidebar_width = state._resizingWidth;
+        saveSettingsSoon();
+      }
+      state.graphView?.resize();
+    };
+    resizer.addEventListener('pointermove', onMove);
+    resizer.addEventListener('pointerup', onUp);
+    resizer.addEventListener('pointercancel', onUp);
+  });
+  resizer.addEventListener('dblclick', () => {
+    document.documentElement.style.removeProperty('--sidebar-width');
+    state.settings.sidebar_width = null;
+    saveSettingsSoon();
+    state.graphView?.resize();
+  });
+}
+
+function bindEvents() {
+  $('open-folder-btn').addEventListener('click', pickAndOpenVault);
+  $('new-note-btn').addEventListener('click', () => createNoteIn(state.selectedFolder || ''));
+  $('new-folder-btn').addEventListener('click', () => createFolderIn(state.selectedFolder || ''));
+  $('refresh-tree-btn').addEventListener('click', () => refreshTree());
+  $('tab-add-btn').addEventListener('click', () => {
+    const tab = activeTab();
+    const folder = tab ? dirname(tab.path) : state.selectedFolder || '';
+    createNoteIn(folder);
+  });
+  $('vim-toggle').addEventListener('click', () => setVimEnabled(!state.settings.vim_mode));
+  $('theme-btn').addEventListener('click', () => {
+    openThemeModal().catch((e) => toast(e?.message || String(e), 'error'));
+  });
+
+  document.querySelectorAll('.side-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setSidebarView(btn.dataset.view));
+  });
+
+  const treeHost = $('file-tree');
+  treeHost.addEventListener('click', handleTreeClick);
+  treeHost.addEventListener('contextmenu', handleTreeContextMenu);
+
+  document.querySelectorAll('#toolbar [data-cmd]').forEach((btn) => {
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', async () => {
+      const tab = activeTab();
+      if (!tab || tab.kind !== 'md') return;
+      const cmd = btn.dataset.cmd;
+      if (cmd === 'link') {
+        await requestLinkInsert();
+        return;
+      }
+      if (cmd === 'wikilink') {
+        await requestWikilinkInsert();
+        return;
+      }
+      state.editor.runCommand(cmd);
+    });
+  });
+
+  $('graph-relayout-btn').addEventListener('click', () => {
+    state.graphView?.relayout();
+  });
+  $('graph-fit-btn').addEventListener('click', () => {
+    state.graphView?.resetView();
+  });
+
+  $('modal-confirm').addEventListener('click', () => modalConfirm());
+  $('modal-cancel').addEventListener('click', () => modalCancel());
+  $('modal-overlay').addEventListener('mousedown', (e) => {
+    if (e.target === $('modal-overlay')) modalCancel();
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    const menu = $('context-menu');
+    if (!menu.hidden && !menu.contains(e.target)) hideContextMenu();
+  });
+  document.addEventListener('contextmenu', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (!$('context-menu').contains(e.target)) e.preventDefault();
+  });
+  window.addEventListener('scroll', hideContextMenu, true);
+  window.addEventListener('resize', hideContextMenu);
+
+  window.addEventListener('keydown', (e) => {
+    const modalOpen = !$('modal-overlay').hidden;
+    if (e.key === 'Escape') {
+      if (modalOpen) {
+        e.preventDefault();
+        modalCancel();
+        return;
+      }
+      hideContextMenu();
+      return;
+    }
+    if (modalOpen) {
+      if (e.key === 'Enter' && !e.shiftKey && e.target?.tagName !== 'TEXTAREA' && e.target?.tagName !== 'BUTTON') {
+        e.preventDefault();
+        modalConfirm();
+      }
+      return;
+    }
+    if (e.defaultPrevented) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') {
+      e.preventDefault();
+      saveActiveTab();
+    } else if (k === 'o') {
+      e.preventDefault();
+      pickAndOpenVault();
+    } else if (k === 'n') {
+      e.preventDefault();
+      createNoteIn(state.selectedFolder || (activeTab() ? dirname(activeTab().path) : ''));
+    } else if (k === 'w') {
+      e.preventDefault();
+      closeActiveTab();
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    saveAllTabs();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveAllTabs();
+  });
+
+  window.addEventListener('focus', async () => {
+    if (!state.vaultPath) return;
+    if (!$('modal-overlay').hidden) return;
+    try {
+      const fresh = await invoke('get_theme');
+      if (fresh !== state.themeCss) {
+        state.themeCss = fresh;
+        applyTheme(fresh);
+      }
+    } catch (_) { /* ignore */ }
+    refreshTree();
+  });
+
+  installSidebarResizer();
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function init() {
+  try {
+    const loaded = await invoke('get_settings');
+    state.settings = { ...defaultSettings, ...(loaded || {}) };
+    if (!Array.isArray(state.settings.graph_folders)) state.settings.graph_folders = [];
+  } catch (e) {
+    console.error('Failed to load settings', e);
+    state.settings = { ...defaultSettings };
+  }
+  try {
+    state.themeCss = await invoke('get_theme');
+  } catch (e) {
+    state.themeCss = '';
+  }
+  applyTheme(state.themeCss, { skipGraph: true });
+  initGraph();
+  state.pdfViewer = new PdfViewer($('pdf-view'), {
+    onOpenExternal: (tab) => {
+      invoke('open_in_default_app', { root: state.vaultPath, rel: tab.path }).catch((e) =>
+        toast(e?.message || String(e), 'error')
+      );
+    },
+  });
+  state.editor = new CmEditor({ parent: $('editor-host'), callbacks: editorCallbacks });
+  // Lightweight debug handle (useful for diagnostics and automated tests).
+  window.__yttriumDebug = { state, openFile, setSidebarView, refreshGraph };
+  applySettingsToUI();
+  bindEvents();
+  // Apply the persisted vim setting to the active editor state.
+  state.editor.setVimEnabled(!!state.settings.vim_mode);
+  state.settings.vim_mode = !!state.settings.vim_mode;
+  updateVimToggleUI();
+  updateSidebarTabsUI();
+  renderTabs();
+  renderTree();
+  syncMainVisibility();
+  updateStatus();
+
+  if (state.settings.last_vault) {
+    try {
+      await openVault(state.settings.last_vault);
+    } catch (e) {
+      state.settings.last_vault = null;
+      saveSettingsSoon();
+      state.vaultPath = null;
+      renderTree();
+      syncMainVisibility();
+      updateStatus();
+    }
+  } else {
+    renderEmptyState();
+  }
+}
+
+init().catch((e) => {
+  console.error(e);
+  toast(`Could not start Yttrium: ${e?.message || e}`, 'error', 8000);
+});

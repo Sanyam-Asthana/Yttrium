@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Yttrium</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="sidebar-header">
+          <div class="brand-row">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">Y</span>
+              <span class="brand-name">Yttrium</span>
+            </div>
+            <button id="open-folder-btn" class="icon-btn" title="Open folder (⌘O)" aria-label="Open folder">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.7 2h6.7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>
+            </button>
+          </div>
+          <div class="vault-name" id="vault-name" title="No folder opened">No folder opened</div>
+          <div class="sidebar-tabs">
+            <button class="side-tab active" data-view="files" id="side-tab-files">Files</button>
+            <button class="side-tab" data-view="graph" id="side-tab-graph">Graph</button>
+          </div>
+        </div>
+
+        <div id="explorer-pane" class="sidebar-pane">
+          <div class="explorer-toolbar">
+            <button id="new-note-btn" class="tool-btn" title="New note (⌘N)">+ Note</button>
+            <button id="new-folder-btn" class="tool-btn" title="New folder">+ Folder</button>
+            <button id="refresh-tree-btn" class="icon-btn" title="Refresh files" aria-label="Refresh files">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3.2h-3.2"/></svg>
+            </button>
+          </div>
+          <div id="file-tree" class="file-tree" tabindex="0"></div>
+        </div>
+
+        <div id="graph-pane" class="sidebar-pane" hidden>
+          <div class="graph-scope" id="graph-scope"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button id="vim-toggle" class="footer-btn" title="Toggle Vim keybindings">Vim <span id="vim-toggle-state" class="pill">ON</span></button>
+          <button id="theme-btn" class="footer-btn" title="Customize theme CSS">Theme</button>
+        </div>
+      </aside>
+
+      <div id="resizer" title="Drag to resize sidebar"></div>
+
+      <main id="main">
+        <div id="tab-bar" class="tab-bar">
+          <div id="tabs" class="tabs"></div>
+          <button id="tab-add-btn" class="tab-add" title="New note (⌘N)" aria-label="New note">+</button>
+        </div>
+
+        <div id="toolbar" class="toolbar" hidden>
+          <div class="toolbar-group">
+            <button class="fmt-btn heading-btn" data-cmd="h1" title="Heading 1">H1</button>
+            <button class="fmt-btn heading-btn" data-cmd="h2" title="Heading 2">H2</button>
+            <button class="fmt-btn heading-btn" data-cmd="h3" title="Heading 3">H3</button>
+            <button class="fmt-btn heading-btn" data-cmd="paragraph" title="Plain paragraph">¶</button>
+          </div>
+          <div class="toolbar-sep"></div>
+          <div class="toolbar-group">
+            <button class="fmt-btn" data-cmd="bold" title="Bold (⌘B)"><b>B</b></button>
+            <button class="fmt-btn" data-cmd="italic" title="Italic (⌘I)"><i>I</i></button>
+            <button class="fmt-btn" data-cmd="strike" title="Strikethrough"><s>S</s></button>
+            <button class="fmt-btn code-btn" data-cmd="inlineCode" title="Inline code (⌘E)">&lt;/&gt;</button>
+          </div>
+          <div class="toolbar-sep"></div>
+          <div class="toolbar-group">
+            <button class="fmt-btn" data-cmd="bullet" title="Bullet list">• List</button>
+            <button class="fmt-btn" data-cmd="ordered" title="Numbered list">1. List</button>
+            <button class="fmt-btn" data-cmd="task" title="Task list">☑ Task</button>
+            <button class="fmt-btn" data-cmd="quote" title="Blockquote">❝ Quote</button>
+          </div>
+          <div class="toolbar-sep"></div>
+          <div class="toolbar-group">
+            <button class="fmt-btn code-btn" data-cmd="codeBlock" title="Code block">▤ Code</button>
+            <button class="fmt-btn" data-cmd="hr" title="Horizontal rule">― Rule</button>
+          </div>
+          <div class="toolbar-sep"></div>
+          <div class="toolbar-group">
+            <button class="fmt-btn" data-cmd="link" title="Insert link (⌘K)">🔗 Link</button>
+            <button class="fmt-btn wikilink-btn" data-cmd="wikilink" title="Insert [[wikilink]]">[[ Link note ]]</button>
+          </div>
+        </div>
+
+        <div id="content-area" class="content-area">
+          <div id="editor-scroll" class="editor-scroll" hidden>
+            <div id="editor-host" class="editor-host"></div>
+          </div>
+
+          <div id="pdf-view" class="pdf-view" hidden></div>
+
+          <div id="graph-view" class="graph-view" hidden>
+            <div class="graph-header">
+              <div class="graph-title-wrap">
+                <span class="graph-title">Knowledge Graph</span>
+                <span class="graph-counts" id="graph-counts"></span>
+              </div>
+              <div class="graph-actions">
+                <button id="graph-relayout-btn" class="tool-btn" title="Re-run the force layout">Re-layout</button>
+                <button id="graph-fit-btn" class="tool-btn" title="Fit graph to view">Fit</button>
+              </div>
+            </div>
+            <div class="graph-canvas-wrap" id="graph-canvas-wrap">
+              <canvas id="graph-canvas"></canvas>
+              <div class="graph-empty" id="graph-empty" hidden>
+                <div class="graph-empty-title">No notes to graph yet</div>
+                <div class="graph-empty-sub" id="graph-empty-sub">Create a note and link it with [[filename.md]] to see connections.</div>
+              </div>
+              <div class="graph-hint">Drag nodes to move · Drag background to pan · Scroll to zoom · Click a node to open</div>
+            </div>
+          </div>
+
+          <div id="empty-state" class="empty-state" hidden></div>
+        </div>
+
+        <footer id="statusbar" class="statusbar">
+          <div class="status-left">
+            <span id="status-file"></span>
+            <span id="status-dirty" class="dirty-dot" hidden title="Unsaved changes">●</span>
+          </div>
+          <div class="status-right">
+            <span id="status-save"></span>
+            <span id="status-words"></span>
+            <span id="status-cursor"></span>
+            <span id="status-vim-mode" class="mode-badge"></span>
+          </div>
+        </footer>
+      </main>
+    </div>
+
+    <div id="context-menu" class="context-menu" hidden></div>
+
+    <div id="modal-overlay" class="modal-overlay" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title"></h2>
+        <div id="modal-message"></div>
+        <div id="modal-body"></div>
+        <div class="modal-error" id="modal-error" hidden></div>
+        <div class="modal-actions">
+          <button id="modal-extra" class="btn" hidden></button>
+          <span class="modal-actions-spacer"></span>
+          <button id="modal-cancel" class="btn">Cancel</button>
+          <button id="modal-confirm" class="btn primary">OK</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
