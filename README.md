@@ -215,7 +215,7 @@ ytt ~/notes/wiki    # relative and absolute paths both work
 
 - `[[filename.md]]` — link by name or path from the folder root.
 - `[[subfolder/filename.md]]` — links use normal relative paths.
-- `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, **Single Page** / **Scrolling** modes, selectable text, toolbar and pinch-to-zoom, fit-width, an “Open externally” button, and per-tab view state (page, mode, zoom and scroll position are restored when you switch tabs).
+- `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, **Single Page** / **Scrolling** modes, selectable text, smooth toolbar and pinch-to-zoom, fit-width, a **Dark** toggle (flips black/white while keeping colour hues), an “Open externally” button, and per-tab view state (page, mode, zoom, scroll position and dark mode are restored when you switch tabs or notes).
 - `[[filename.md|Custom label]]` — show custom text for a link.
 - Links try the folder root first, then the current note's folder, then a unique filename anywhere in the folder. `[[filename.md]]` therefore works from subfolders too.
 - **Opening links:** `⌘`-click (Cmd on macOS; `Ctrl`-click also works on macOS) or `Ctrl`-click (Linux/Windows) **only on the link text** opens the target in a new tab, external URL, or jumps to a heading for section links such as `[Jump](#my-heading)` and `[Other](note.md#section)`. Hovering any link shows a pointer cursor and an OS-specific tooltip (“Cmd+Click to follow” on macOS, “Ctrl+Click to follow” on Linux/Windows). A plain click — even on a link — just moves the cursor so you can edit; clicking elsewhere on a line that contains a link never opens it.

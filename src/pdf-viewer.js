@@ -37,6 +37,7 @@ export class PdfViewer {
     this.scale = 1;
     this.fitWidth = true;
     this.mode = 'single';
+    this.darkMode = false;
     this.renderToken = 0;
     this.renderTasks = new Set();
     this.textLayers = new Set();
@@ -45,6 +46,7 @@ export class PdfViewer {
     this.statusEl = null;
     this.pageLabel = null;
     this.zoomLabel = null;
+    this.darkBtn = null;
     this.prevBtn = null;
     this.nextBtn = null;
     this.modeBtns = { single: null, scroll: null };
@@ -54,6 +56,7 @@ export class PdfViewer {
     this.resizeObserver = null;
     this.resizeTimer = null;
     this.pinchTimer = null;
+    this.zoomTimer = null;
     this.gestureStartScale = 1;
     this.scrollRaf = 0;
     this.pendingScrollTop = 0;
@@ -68,6 +71,7 @@ export class PdfViewer {
       pageNum: this.pageNum,
       scale: this.scale,
       fitWidth: this.fitWidth,
+      dark: this.darkMode,
       scrollTop: this.wrapEl ? this.wrapEl.scrollTop : 0,
       scrollLeft: this.wrapEl ? this.wrapEl.scrollLeft : 0,
     };
@@ -80,7 +84,9 @@ export class PdfViewer {
   }
 
   flushState() {
-    if (this.doc) this.emitState();
+    if (!this.doc) return;
+    if (this.mode === 'scroll') this.updateCurrentPageFromScroll();
+    this.emitState();
   }
 
   async show(tab, bytesPromise, initialState = null) {
@@ -94,6 +100,7 @@ export class PdfViewer {
       Number.isFinite(saved?.pageNum) && saved.pageNum > 0 ? Math.floor(saved.pageNum) : 1;
     this.scale = clampPdfScale(Number.isFinite(saved?.scale) ? saved.scale : 1);
     this.fitWidth = saved ? saved.fitWidth !== false : true;
+    this.darkMode = !!saved?.dark;
     this.pendingScrollTop = Number.isFinite(saved?.scrollTop)
       ? Math.max(0, saved.scrollTop)
       : 0;
@@ -205,6 +212,13 @@ export class PdfViewer {
     this.modeBtns = { single: singleBtn, scroll: scrollBtn };
     viewMode.append(singleBtn, scrollBtn);
 
+    this.darkBtn = document.createElement('button');
+    this.darkBtn.type = 'button';
+    this.darkBtn.className = 'tool-btn pdf-mode-btn pdf-dark-btn';
+    this.darkBtn.textContent = 'Dark';
+    this.darkBtn.title = 'Toggle dark PDF mode (flips black and white, keeps colours)';
+    this.darkBtn.addEventListener('click', () => this.toggleDarkMode());
+
     const name = document.createElement('span');
     name.className = 'pdf-name';
     name.textContent = tab.path;
@@ -216,7 +230,7 @@ export class PdfViewer {
     external.textContent = 'Open externally';
     external.addEventListener('click', () => this.onOpenExternal?.(tab));
 
-    bar.append(nav, zoom, viewMode, name, external);
+    bar.append(nav, zoom, viewMode, this.darkBtn, name, external);
 
     const wrap = document.createElement('div');
     wrap.className = 'pdf-canvas-wrap';
@@ -230,6 +244,7 @@ export class PdfViewer {
     this.wrapEl = wrap;
     this.pagesEl = pages;
     this.canvas = null;
+    this.updateDarkModeUI();
 
     wrap.addEventListener('scroll', () => this.handleScroll(), { passive: true });
     wrap.addEventListener(
@@ -240,8 +255,11 @@ export class PdfViewer {
         const factor = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.003)));
         if (!Number.isFinite(factor) || factor === 1) return;
         this.fitWidth = false;
-        this.scale = clampPdfScale(this.scale * factor);
+        const next = clampPdfScale(this.scale * factor);
+        if (next === this.scale) return;
+        this.scale = next;
         this.updateToolbar();
+        this.applyVisualScale(next);
         this.schedulePinchRender();
       },
       { passive: false }
@@ -261,8 +279,11 @@ export class PdfViewer {
         if (!this.doc) return;
         e.preventDefault();
         this.fitWidth = false;
-        this.scale = clampPdfScale(this.gestureStartScale * (Number(e.scale) || 1));
+        const next = clampPdfScale(this.gestureStartScale * (Number(e.scale) || 1));
+        if (next === this.scale) return;
+        this.scale = next;
         this.updateToolbar();
+        this.applyVisualScale(next);
         this.schedulePinchRender();
       },
       { passive: false }
@@ -272,9 +293,7 @@ export class PdfViewer {
       (e) => {
         if (!this.doc) return;
         e.preventDefault();
-        clearTimeout(this.pinchTimer);
-        this.pinchTimer = null;
-        this.renderView({ preserveScroll: true }).then(() => this.emitState());
+        this.finalizeZoom();
       },
       { passive: false }
     );
@@ -297,8 +316,11 @@ export class PdfViewer {
           if (e.cancelable) e.preventDefault();
           const factor = (this.touchDistance() || this.touchPinch.dist) / this.touchPinch.dist;
           this.fitWidth = false;
-          this.scale = clampPdfScale(this.touchPinch.scale * factor);
+          const next = clampPdfScale(this.touchPinch.scale * factor);
+          if (next === this.scale) return;
+          this.scale = next;
           this.updateToolbar();
+          this.applyVisualScale(next);
           this.schedulePinchRender();
         }
       },
@@ -309,9 +331,7 @@ export class PdfViewer {
       this.touchPointers.delete(e.pointerId);
       if (this.touchPointers.size < 2 && this.touchPinch) {
         this.touchPinch = null;
-        clearTimeout(this.pinchTimer);
-        this.pinchTimer = null;
-        if (this.doc) this.renderView({ preserveScroll: true }).then(() => this.emitState());
+        this.finalizeZoom();
       }
     };
     wrap.addEventListener('pointerup', endTouch);
@@ -338,13 +358,68 @@ export class PdfViewer {
     return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   }
 
+  // Smooth zoom: scale the already-rendered canvases/text layers with CSS
+  // immediately, then re-render at the final resolution once the gesture stops.
+  applyVisualScale(scale) {
+    if (!this.wrapEl) return;
+    const wrap = this.wrapEl;
+    const oldCenterY = (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, wrap.scrollHeight);
+    const oldCenterX = (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth);
+    for (const view of this.pageViews) {
+      if (!view.scale || !view.viewport) continue;
+      const ratio = scale / view.scale;
+      const width = view.viewport.width * ratio;
+      const height = view.viewport.height * ratio;
+      view.canvas.style.width = `${width}px`;
+      view.canvas.style.height = `${height}px`;
+      view.textLayerEl.style.width = `${width}px`;
+      view.textLayerEl.style.height = `${height}px`;
+      view.pageEl.style.setProperty('--total-scale-factor', String(scale));
+      view.textLayerEl.style.setProperty('--total-scale-factor', String(scale));
+    }
+    wrap.scrollTop = Math.max(0, oldCenterY * wrap.scrollHeight - wrap.clientHeight / 2);
+    wrap.scrollLeft = Math.max(0, oldCenterX * wrap.scrollWidth - wrap.clientWidth / 2);
+    if (this.mode === 'scroll') this.updateCurrentPageFromScroll();
+    this.emitState();
+  }
+
   schedulePinchRender() {
-    clearTimeout(this.pinchTimer);
-    this.pinchTimer = setTimeout(() => {
-      this.pinchTimer = null;
+    this.scheduleZoomRender(180);
+  }
+
+  scheduleZoomRender(delay = 180) {
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = setTimeout(() => {
+      this.zoomTimer = null;
       if (!this.doc) return;
       this.renderView({ preserveScroll: true }).then(() => this.emitState());
-    }, 45);
+    }, delay);
+  }
+
+  finalizeZoom() {
+    if (this.zoomTimer) {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = null;
+    }
+    clearTimeout(this.pinchTimer);
+    this.pinchTimer = null;
+    if (!this.doc) return;
+    this.renderView({ preserveScroll: true }).then(() => this.emitState());
+  }
+
+  toggleDarkMode() {
+    if (!this.doc) return;
+    this.darkMode = !this.darkMode;
+    this.updateDarkModeUI();
+    this.emitState();
+  }
+
+  updateDarkModeUI() {
+    if (this.host) this.host.classList.toggle('pdf-dark-mode', !!this.darkMode);
+    if (this.darkBtn) {
+      this.darkBtn.classList.toggle('active', !!this.darkMode);
+      this.darkBtn.setAttribute('aria-pressed', this.darkMode ? 'true' : 'false');
+    }
   }
 
   updateToolbar() {
@@ -419,12 +494,15 @@ export class PdfViewer {
     this.wrapEl.scrollTop = Math.max(0, view.pageEl.offsetTop - 18);
   }
 
-  zoomBy(factor, { preserveScroll = true } = {}) {
+  zoomBy(factor) {
     if (!this.doc) return;
+    const next = clampPdfScale(this.scale * factor);
+    if (next === this.scale) return;
     this.fitWidth = false;
-    this.scale = clampPdfScale(this.scale * factor);
+    this.scale = next;
     this.updateToolbar();
-    this.renderView({ preserveScroll }).then(() => this.emitState());
+    this.applyVisualScale(next);
+    this.scheduleZoomRender(180);
   }
 
   cancelRenderWork() {
@@ -550,6 +628,10 @@ export class PdfViewer {
 
   async renderView({ preserveScroll = false } = {}) {
     if (!this.doc || !this.pagesEl || !this.wrapEl) return;
+    if (this.zoomTimer) {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = null;
+    }
     const token = ++this.renderToken;
     this.cancelRenderWork();
     const prevScrollTop = preserveScroll ? this.wrapEl.scrollTop : this.pendingScrollTop;
@@ -600,6 +682,11 @@ export class PdfViewer {
         if (prevScrollTop > 0 || prevScrollLeft > 0) {
           this.wrapEl.scrollTop = prevScrollTop;
           this.wrapEl.scrollLeft = prevScrollLeft;
+        } else if (this.pageNum > 1) {
+          const targetView = this.pageViews.find((v) => v.pageNum === this.pageNum);
+          if (targetView) {
+            this.wrapEl.scrollTop = Math.max(0, targetView.pageEl.offsetTop - 18);
+          }
         }
         for (const view of this.pageViews) {
           if (token !== this.renderToken) return;
@@ -655,7 +742,6 @@ export class PdfViewer {
   }
 
   close() {
-    this.flushState();
     this.loadingToken++;
     this.renderToken++;
     this.cancelRenderWork();
@@ -665,7 +751,9 @@ export class PdfViewer {
     }
     clearTimeout(this.resizeTimer);
     clearTimeout(this.pinchTimer);
+    clearTimeout(this.zoomTimer);
     this.pinchTimer = null;
+    this.zoomTimer = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.doc) {
@@ -684,10 +772,14 @@ export class PdfViewer {
     this.scale = 1;
     this.fitWidth = true;
     this.mode = 'single';
+    this.darkMode = false;
+    if (this.host) this.host.classList.remove('pdf-dark-mode');
     this.canvas = null;
     this.statusEl = null;
     this.pageLabel = null;
     this.zoomLabel = null;
+    this.darkBtn = null;
+    this.darkBtn = null;
     this.prevBtn = null;
     this.nextBtn = null;
     this.modeBtns = { single: null, scroll: null };

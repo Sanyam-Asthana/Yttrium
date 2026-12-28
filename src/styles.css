@@ -789,6 +789,11 @@ body.tab-dragging {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
+.pdf-dark-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
 .pdf-btn {
   width: 24px;
   height: 24px;
@@ -848,6 +853,15 @@ body.tab-dragging {
   display: block;
   background: #ffffff;
   user-select: none;
+}
+/* Smart dark PDF mode: invert light/dark while rotating hue back so coloured
+   text/graphics keep their colours instead of being complemented. */
+.pdf-view.pdf-dark-mode .pdf-page {
+  background: #0b0b0b;
+  border-color: #333333;
+}
+.pdf-view.pdf-dark-mode .pdf-canvas {
+  filter: invert(1) hue-rotate(180deg);
 }
 /* Minimal subset of PDF.js text layer styles needed for selectable text. */
 .textLayer {

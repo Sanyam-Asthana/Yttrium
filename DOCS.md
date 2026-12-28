@@ -424,7 +424,7 @@ Holds the single mutable `state` object and all UI orchestration:
   the CodeMirror view; switching away calls `editor.saveTabState(tab)` (stores
   `view.state`, selection and scroll). Switching back calls `editor.showTab(tab)`.
   For PDFs, `PdfViewer` continuously reports `{ mode, pageNum, scale, fitWidth,
-  scrollTop, scrollLeft }` through `onStateChange` into `tab.pdfState`; before
+  dark, scrollTop, scrollLeft }` through `onStateChange` into `tab.pdfState`; before
   switching/covering/closing a PDF tab `flushState()` is called, and
   `showPdfTab` passes `tab.pdfState` back to `PdfViewer.show()` so each PDF tab
   restores its page, view mode, zoom and scroll position independently.
@@ -462,8 +462,10 @@ Holds the single mutable `state` object and all UI orchestration:
   paths to `convertFileSrc(folderRoot + path)` (absolute URLs/data URLs pass
   through).
 - **Tabs & views:** `openFile` deduplicates by path, `activateTab` saves the
-  previous tab state, toggles views and focuses; `syncMainVisibility` shows
-  editor / PDF / graph / empty state and closes the PDF viewer when hidden.
+  previous tab state (including flushing PDF state before switching), toggles
+  views and focuses; `syncMainVisibility` shows editor / PDF / graph / empty
+  state, flushes PDF state *before* hiding the PDF view, and closes the PDF
+  viewer when hidden.
   `setSidebarView('graph')` saves the editor state, refreshes scope UI and scans
   the graph; switching back shows the active tab. `renderEmptyState` produces
   the first-run welcome or “No note open” panel depending on `folderPath`.
@@ -742,10 +744,11 @@ space/`x` char between brackets with the toggled value using a normal transactio
   `GlobalWorkerOptions.workerSrc`. This creates separate Vite chunks loaded only
   when a PDF is opened.
 - `show(tab, bytesPromise, initialState)` avoids reloading the same tab, reads
-  `initialState` (`{ mode, pageNum, scale, fitWidth, scrollTop, scrollLeft }`)
-  supplied from `tab.pdfState`, builds the toolbar (prev/next + page label,
+  `initialState` (`{ mode, pageNum, scale, fitWidth, dark, scrollTop,
+  scrollLeft }`) supplied from `tab.pdfState`, builds the toolbar (prev/next + page label,
   zoom −/percentage/+, Fit width, **Single Page** / **Scrolling** toggle,
-  filename, Open externally), awaits bytes (`read_file_bytes` → ArrayBuffer)
+  **Dark** toggle, filename, Open externally), awaits bytes
+  (`read_file_bytes` → ArrayBuffer)
   and `getDocument({data})`. Loading/render tokens prevent stale async work.
 - **Modes:** `mode = 'single'` renders one `.pdf-page` for `pageNum`;
   `mode = 'scroll'` renders every page in `.pdf-pages` in a vertical stack.
@@ -765,12 +768,27 @@ space/`x` char between brackets with the toggled value using a normal transactio
   wrap width (max page width in scrolling mode). Pinch gestures are handled by
   `wheel` with `ctrlKey` (trackpad/mouse pinch), Safari-style
   `gesturestart`/`gesturechange`/`gestureend`, and two-pointer touch pinch;
-  scale is clamped to 0.2–5× and re-renders are debounced while preserving
-  scroll.
+  scale is clamped to 0.2–5×. For smooth interaction, zoom updates immediately
+  scale the existing canvases and text layers with CSS (`applyVisualScale`,
+  updating backing-store-independent style sizes and `--total-scale-factor`
+  while preserving the scroll centre) without running PDF.js rendering. A
+  debounced timer (180ms after the last change, or `gestureend`/touch end) then
+  re-renders once at the final resolution (`scheduleZoomRender`/`finalizeZoom`)
+  to restore crispness and preserve scroll.
+- **Dark mode:** the toolbar **Dark** button toggles `.pdf-dark-mode` on the
+  host and emits state (`dark`). CSS applies
+  `filter: invert(1) hue-rotate(180deg)` to `.pdf-canvas` (and a dark page
+  background), flipping black/white luminance while rotating hues back so
+  coloured text and graphics stay coloured instead of becoming complements.
+  The filter is GPU-composited, so it works during CSS-scaled zoom too.
 - **State:** `getState()` / `emitState()` / `flushState()` report mode, page,
-  scale, fit width and scroll offsets through `onStateChange(tabId, state)`.
-  `close()` flushes state, destroys the document, cancels all render/text-layer
-  tasks, disconnects the observer and clears the host.
+  scale, fit width, dark mode and scroll offsets through
+  `onStateChange(tabId, state)`. `flushState()` first derives the current
+  scrolling page from the scroll position. `close()` destroys the document,
+  cancels all render/text-layer tasks, disconnects the observer and clears the
+  host. The app calls `flushState()` before hiding `#pdf-view` or switching
+  away; hiding the scroll container can reset `scrollTop` to 0, so flushing
+  must happen while it is still visible.
 - A debounced `ResizeObserver` re-renders fit-width pages on container resize;
   errors show in `.pdf-status` and hide the pages.
 

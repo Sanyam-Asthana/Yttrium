@@ -1174,20 +1174,39 @@ async function main() {
   check('Switching back to Single Page keeps the current page', true);
 
   // Pinch gesture (Ctrl+wheel / trackpad pinch) zooms the PDF.
-  const beforePinch = await page.evaluate(() => ({
-    width: document.querySelector('.pdf-canvas').getBoundingClientRect().width,
-    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
-  }));
+  const beforePinch = await page.evaluate(() => {
+    const canvas = document.querySelector('.pdf-canvas');
+    return {
+      width: canvas.getBoundingClientRect().width,
+      backingWidth: canvas.width,
+      zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+    };
+  });
   await page.dispatchEvent('.pdf-canvas-wrap', 'wheel', {
     deltaY: -120,
     ctrlKey: true,
     bubbles: true,
     cancelable: true,
   });
+  const immediatePinch = await page.evaluate(() => {
+    const canvas = document.querySelector('.pdf-canvas');
+    return {
+      width: canvas.getBoundingClientRect().width,
+      backingWidth: canvas.width,
+      zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+    };
+  });
+  check(
+    'Pinch scales rendered pages immediately with CSS before re-rendering',
+    immediatePinch.width > beforePinch.width + 20 &&
+      immediatePinch.backingWidth === beforePinch.backingWidth &&
+      immediatePinch.zoom !== beforePinch.zoom,
+    JSON.stringify({ beforePinch, immediatePinch })
+  );
   await page.waitForFunction(
     (before) => {
       const canvas = document.querySelector('.pdf-canvas');
-      return canvas && canvas.getBoundingClientRect().width > before.width + 20;
+      return canvas && canvas.width > before.backingWidth && canvas.getBoundingClientRect().width > before.width + 20;
     },
     beforePinch
   );
@@ -1233,13 +1252,40 @@ async function main() {
   });
   await page.waitForFunction(() => document.querySelector('.pdf-page-label')?.textContent === '2 / 3');
   await page.waitForTimeout(80);
+
+  // Smart dark PDF mode: flips black/white but keeps hue (not a full colour inverse).
+  await page.click('.pdf-dark-btn');
+  const darkPdfOn = await page.evaluate(() => {
+    const view = document.getElementById('pdf-view');
+    const canvas = document.querySelector('.pdf-canvas');
+    const btn = document.querySelector('.pdf-dark-btn');
+    return {
+      classOn: view.classList.contains('pdf-dark-mode'),
+      filter: getComputedStyle(canvas).filter,
+      active: btn.classList.contains('active'),
+    };
+  });
+  check(
+    'Dark PDF mode flips black/white while keeping hue',
+    darkPdfOn.classOn &&
+      darkPdfOn.filter.includes('invert(1)') &&
+      darkPdfOn.filter.includes('hue-rotate(180deg)') &&
+      darkPdfOn.active,
+    JSON.stringify(darkPdfOn)
+  );
+
   const savedSecondState = await page.evaluate(() => ({
     label: document.querySelector('.pdf-page-label')?.textContent,
     mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
     zoom: document.querySelector('.pdf-zoom-label')?.textContent,
     scrollTop: document.querySelector('.pdf-canvas-wrap').scrollTop,
     pages: document.querySelectorAll('.pdf-page').length,
+    dark: document.getElementById('pdf-view').classList.contains('pdf-dark-mode'),
   }));
+
+  // Switch to a Markdown note and back: scrolling-mode PDF state must survive.
+  await page.click('.tab:has-text("index")');
+  await page.waitForSelector('#editor-scroll:not([hidden]) .cm-content');
   await page.click('.tab:has-text("paper.pdf")');
   await page.waitForFunction(
     () =>
@@ -1250,12 +1296,14 @@ async function main() {
     label: document.querySelector('.pdf-page-label')?.textContent,
     mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
     pages: document.querySelectorAll('.pdf-page').length,
+    dark: document.getElementById('pdf-view').classList.contains('pdf-dark-mode'),
   }));
   check(
     'Switching PDF tabs keeps each PDF state independent',
     paperRestored.label === '1 / 1' &&
       paperRestored.mode === 'Single Page' &&
-      paperRestored.pages === 1,
+      paperRestored.pages === 1 &&
+      !paperRestored.dark,
     JSON.stringify(paperRestored)
   );
   await page.click('.tab:has-text("second.pdf")');
@@ -1270,15 +1318,34 @@ async function main() {
     zoom: document.querySelector('.pdf-zoom-label')?.textContent,
     scrollTop: document.querySelector('.pdf-canvas-wrap').scrollTop,
     pages: document.querySelectorAll('.pdf-page').length,
+    dark: document.getElementById('pdf-view').classList.contains('pdf-dark-mode'),
   }));
   check(
-    'PDF tab restores page, view mode, zoom, and scroll state',
+    'PDF tab restores page, view mode, zoom, scroll, and dark state after Markdown switch',
     restoredSecondState.label === savedSecondState.label &&
       restoredSecondState.mode === savedSecondState.mode &&
       restoredSecondState.zoom === savedSecondState.zoom &&
       restoredSecondState.pages === savedSecondState.pages &&
+      restoredSecondState.dark === savedSecondState.dark &&
+      savedSecondState.dark === true &&
       Math.abs(restoredSecondState.scrollTop - savedSecondState.scrollTop) < 4,
     JSON.stringify({ savedSecondState, restoredSecondState })
+  );
+  await page.click('.pdf-dark-btn');
+  const darkPdfOff = await page.evaluate(() => {
+    const view = document.getElementById('pdf-view');
+    const canvas = document.querySelector('.pdf-canvas');
+    const btn = document.querySelector('.pdf-dark-btn');
+    return {
+      classOn: view.classList.contains('pdf-dark-mode'),
+      filter: getComputedStyle(canvas).filter,
+      active: btn.classList.contains('active'),
+    };
+  });
+  check(
+    'Dark PDF mode can be toggled back off',
+    !darkPdfOff.classOn && darkPdfOff.filter === 'none' && !darkPdfOff.active,
+    JSON.stringify(darkPdfOff)
   );
 
   // Drag a tab to reorder the tab bar; it stays active and keeps its state.

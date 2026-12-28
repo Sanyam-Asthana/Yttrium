@@ -1880,15 +1880,15 @@ function syncMainVisibility() {
   const showEditor = !graphOpen && hasFolder && tab && tab.kind === 'md';
   const showPdf = !graphOpen && hasFolder && tab && tab.kind === 'pdf';
   const showEmpty = !graphOpen && (!hasFolder || !tab);
+  // Capture PDF scroll/page state while the PDF view is still visible;
+  // hiding it first can reset scrollTop to 0.
+  if (!showPdf) state.pdfViewer?.flushState();
   $('graph-view').hidden = !graphOpen;
   $('editor-scroll').hidden = !showEditor;
   $('pdf-view').hidden = !showPdf;
   $('empty-state').hidden = !showEmpty;
   $('tab-bar').hidden = !hasFolder;
-  if (!showPdf) {
-    state.pdfViewer?.flushState();
-    state.pdfViewer?.close();
-  }
+  if (!showPdf) state.pdfViewer?.close();
   if (showEmpty) renderEmptyState();
   state.graphView?.setVisible(graphOpen);
   updateToolbarVisibility();
