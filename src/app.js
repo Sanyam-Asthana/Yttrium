@@ -11,7 +11,7 @@ const MAX_ZOOM = 2.0;
 const ZOOM_STEP = 0.1;
 
 const defaultSettings = {
-  last_vault: null,
+  last_folder: null,
   vim_mode: true,
   show_toolbar: true,
   theme: 'default',
@@ -22,7 +22,7 @@ const defaultSettings = {
 
 const state = {
   settings: { ...defaultSettings },
-  vaultPath: null,
+  folderPath: null,
   tree: [],
   filePaths: [],
   folders: [],
@@ -45,6 +45,8 @@ const state = {
 
 let nextTabId = 1;
 let settingsTimer = null;
+let tabDrag = null;
+let suppressTabClick = false;
 let graphReloadTimer = null;
 let graphSeq = 0;
 let modalState = null;
@@ -86,10 +88,10 @@ function joinOsPath(root, rel) {
   return root.replace(/\/+$/, '') + '/' + rel;
 }
 
-function vaultDisplayName() {
-  if (!state.vaultPath) return 'No folder opened';
-  const parts = state.vaultPath.replace(/[\\/]+$/, '').split(/[\\/]/);
-  return parts[parts.length - 1] || state.vaultPath;
+function folderDisplayName() {
+  if (!state.folderPath) return 'No folder opened';
+  const parts = state.folderPath.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || state.folderPath;
 }
 
 function fileKind(path) {
@@ -384,7 +386,7 @@ function saveSettingsSoon() {
     try {
       await invoke('save_settings', {
         settings: {
-          last_vault: state.settings.last_vault,
+          last_folder: state.settings.last_folder,
           vim_mode: !!state.settings.vim_mode,
           show_toolbar: state.settings.show_toolbar !== false,
           theme: state.settings.theme || 'default',
@@ -786,11 +788,11 @@ function fileIconKind(path) {
 function renderTree() {
   const host = $('file-tree');
   host.innerHTML = '';
-  if (!state.vaultPath) {
+  if (!state.folderPath) {
     const msg = document.createElement('div');
     msg.className = 'tree-placeholder clickable';
     msg.textContent = 'Open a folder of markdown files to get started.';
-    msg.addEventListener('click', pickAndOpenVault);
+    msg.addEventListener('click', pickAndOpenFolder);
     host.appendChild(msg);
     return;
   }
@@ -810,6 +812,7 @@ function renderTree() {
       row.dataset.path = node.path;
       row.dataset.dir = node.is_dir ? '1' : '0';
       row.style.setProperty('--depth', depth);
+      row.style.paddingLeft = `${6 + depth * 14}px`;
       if (node.is_dir) {
         const collapsed = state.collapsed.has(node.path);
         row.classList.toggle('collapsed', collapsed);
@@ -901,7 +904,7 @@ function handleTreeContextMenu(e) {
     if (kind === 'other') {
       items.push({
         label: 'Open with Default App',
-        onClick: () => invoke('open_in_default_app', { root: state.vaultPath, rel: path }),
+        onClick: () => invoke('open_in_default_app', { root: state.folderPath, rel: path }),
       });
     }
     items.push(
@@ -962,9 +965,9 @@ function validateEntryName(v, { requireMd = false, originalExt = '' } = {}) {
 }
 
 async function createNoteIn(folder = '') {
-  if (!state.vaultPath) {
-    await pickAndOpenVault();
-    if (!state.vaultPath) return;
+  if (!state.folderPath) {
+    await pickAndOpenFolder();
+    if (!state.folderPath) return;
   }
   const value = await promptModal({
     title: 'New note',
@@ -981,7 +984,7 @@ async function createNoteIn(folder = '') {
   const rel = joinRel(folder || '', relName);
   if (!rel) return;
   try {
-    await invoke('create_file', { root: state.vaultPath, rel });
+    await invoke('create_file', { root: state.folderPath, rel });
     await refreshTree();
     await openFile(rel);
     if (folder) state.collapsed.delete(folder);
@@ -992,9 +995,9 @@ async function createNoteIn(folder = '') {
 }
 
 async function createFolderIn(folder = '') {
-  if (!state.vaultPath) {
-    await pickAndOpenVault();
-    if (!state.vaultPath) return;
+  if (!state.folderPath) {
+    await pickAndOpenFolder();
+    if (!state.folderPath) return;
   }
   const value = await promptModal({
     title: 'New folder',
@@ -1007,7 +1010,7 @@ async function createFolderIn(folder = '') {
   const rel = joinRel(folder || '', value.replace(/\\/g, '/'));
   if (!rel) return;
   try {
-    await invoke('create_dir', { root: state.vaultPath, rel });
+    await invoke('create_dir', { root: state.folderPath, rel });
     await refreshTree();
     state.collapsed.delete(rel);
     if (folder) state.collapsed.delete(folder);
@@ -1045,7 +1048,7 @@ async function renamePathInteractive(path) {
   if (finalName === base) return;
   const to = joinRel(dir, finalName);
   try {
-    await invoke('rename_path', { root: state.vaultPath, from: path, to });
+    await invoke('rename_path', { root: state.folderPath, from: path, to });
     applyRenameToState(path, to);
     await refreshTree();
   } catch (e) {
@@ -1094,6 +1097,7 @@ function applyRenameToState(from, to) {
     }
   }
   if (pdfToRefresh && activeTab() === pdfToRefresh) {
+    state.pdfViewer?.flushState();
     state.pdfViewer?.close();
     showPdfTab(pdfToRefresh);
   }
@@ -1116,7 +1120,7 @@ async function deletePathInteractive(path) {
   });
   if (!ok) return;
   try {
-    await invoke('delete_path', { root: state.vaultPath, rel: path });
+    await invoke('delete_path', { root: state.folderPath, rel: path });
     // Close tabs that lived inside the deleted path.
     const matching = state.tabs.filter((t) => t.path === path || t.path.startsWith(path + '/'));
     for (const tab of matching) {
@@ -1138,10 +1142,10 @@ async function deletePathInteractive(path) {
 }
 
 async function refreshTree() {
-  if (!state.vaultPath) return;
+  if (!state.folderPath) return;
   let tree;
   try {
-    tree = await invoke('list_tree', { root: state.vaultPath });
+    tree = await invoke('list_tree', { root: state.folderPath });
   } catch (e) {
     toast(e?.message || String(e), 'error');
     return;
@@ -1181,6 +1185,7 @@ function createTabRecord(path, kind, content) {
     stateVim: undefined,
     selection: null,
     scrollTop: 0,
+    pdfState: null,
     saveTimer: null,
     saving: false,
     pendingSave: false,
@@ -1188,10 +1193,11 @@ function createTabRecord(path, kind, content) {
 }
 
 function showPdfTab(tab) {
-  if (!state.pdfViewer || !state.vaultPath) return;
+  if (!state.pdfViewer || !state.folderPath) return;
   state.pdfViewer.show(
     tab,
-    invoke('read_file_bytes', { root: state.vaultPath, rel: tab.path })
+    invoke('read_file_bytes', { root: state.folderPath, rel: tab.path }),
+    tab.pdfState
   );
 }
 
@@ -1201,6 +1207,7 @@ function renderTabs() {
   for (const tab of state.tabs) {
     const el = document.createElement('div');
     el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '');
+    if (tabDrag && tabDrag.id === tab.id && tabDrag.moved) el.classList.add('dragging');
     el.dataset.tabId = tab.id;
     el.title = tab.path;
     el.setAttribute('role', 'tab');
@@ -1225,6 +1232,7 @@ function renderTabs() {
     });
     el.append(icon, title, dirty, close);
     el.addEventListener('click', () => {
+      if (suppressTabClick) return;
       activateTab(tab.id).catch((err) => toast(err?.message || String(err), 'error'));
     });
     el.addEventListener('auxclick', (e) => {
@@ -1237,7 +1245,7 @@ function renderTabs() {
   }
   const activeEl = host.querySelector('.tab.active');
   if (activeEl) activeEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-  $('tab-add-btn').hidden = !state.vaultPath;
+  $('tab-add-btn').hidden = !state.folderPath;
 }
 
 function updateTabDirtyDot(tab) {
@@ -1265,7 +1273,7 @@ function scheduleSave(tab) {
 }
 
 async function saveTab(tab, { force = false } = {}) {
-  if (!tab || tab.kind !== 'md' || !state.vaultPath) return;
+  if (!tab || tab.kind !== 'md' || !state.folderPath) return;
   if (tab.saveTimer) {
     clearTimeout(tab.saveTimer);
     tab.saveTimer = null;
@@ -1283,7 +1291,7 @@ async function saveTab(tab, { force = false } = {}) {
   tab.saving = true;
   updateStatusSave();
   try {
-    await invoke('write_file', { root: state.vaultPath, rel: tab.path, content: snapshot });
+    await invoke('write_file', { root: state.folderPath, rel: tab.path, content: snapshot });
     tab.savedContent = snapshot;
     const stillDirty = tab.content !== snapshot;
     tab.dirty = stillDirty;
@@ -1331,7 +1339,7 @@ function onEditorDocChanged() {
 
 function onEditorCursorChanged() {
   const tab = activeTab();
-  if (!tab || tab.kind !== 'md' || state.sidebarView === 'graph' || !state.vaultPath) return;
+  if (!tab || tab.kind !== 'md' || state.sidebarView === 'graph' || !state.folderPath) return;
   const info = state.editor.getCursorInfo();
   $('status-cursor').textContent = `Ln ${info.line}, Col ${info.col}${info.selected ? ` · ${info.selected} selected` : ''}`;
   $('status-words').textContent = `${info.words} word${info.words === 1 ? '' : 's'}`;
@@ -1352,7 +1360,7 @@ function displayActiveTab() {
 }
 
 async function openFile(path, opts = {}) {
-  if (!state.vaultPath) return null;
+  if (!state.folderPath) return null;
   path = normalizeRel(path);
   const existing = state.tabs.find((t) => t.path === path);
   if (existing) {
@@ -1362,7 +1370,7 @@ async function openFile(path, opts = {}) {
   const kind = fileKind(path);
   if (kind === 'other') {
     try {
-      await invoke('open_in_default_app', { root: state.vaultPath, rel: path });
+      await invoke('open_in_default_app', { root: state.folderPath, rel: path });
     } catch (e) {
       toast(e?.message || String(e), 'error');
     }
@@ -1377,7 +1385,7 @@ async function openFile(path, opts = {}) {
   }
   let content;
   try {
-    content = await invoke('read_file', { root: state.vaultPath, rel: path });
+    content = await invoke('read_file', { root: state.folderPath, rel: path });
   } catch (e) {
     toast(e?.message || String(e), 'error');
     return null;
@@ -1400,6 +1408,9 @@ async function activateTab(id) {
   const prev = activeTab();
   if (prev && prev.kind === 'md' && prev.id !== id) {
     state.editor.saveTabState(prev);
+  }
+  if (prev && prev.kind === 'pdf' && prev.id !== id) {
+    state.pdfViewer?.flushState();
   }
   if (prev && prev.kind === 'md' && prev.id === id && state.editor.currentTabId === id) {
     // Already displayed; just make sure relevant views are visible.
@@ -1469,9 +1480,9 @@ async function closeActiveTab() {
 
 async function reloadActiveTab() {
   const tab = activeTab();
-  if (!tab || tab.kind !== 'md' || !state.vaultPath) return;
+  if (!tab || tab.kind !== 'md' || !state.folderPath) return;
   try {
-    let content = await invoke('read_file', { root: state.vaultPath, rel: tab.path });
+    let content = await invoke('read_file', { root: state.folderPath, rel: tab.path });
     content = content.replace(/\r\n?/g, '\n');
     tab.savedContent = content;
     tab.content = content;
@@ -1533,17 +1544,17 @@ function resolveWikilink(rawTarget, fromPath = currentNotePath()) {
 function resolveImage(src, fromPath) {
   if (!src) return null;
   if (/^(https?:|data:|asset:|blob:)/i.test(src)) return src;
-  if (!state.vaultPath) return src;
+  if (!state.folderPath) return src;
   let decoded = src;
   try { decoded = decodeURI(src); } catch (_) { /* ignore */ }
   const dir = fromPath ? dirname(fromPath) : '';
   const rel = joinRel(dir, decoded);
   if (!rel) return src;
-  return convertFileSrc(joinOsPath(state.vaultPath, rel));
+  return convertFileSrc(joinOsPath(state.folderPath, rel));
 }
 
 async function handleOpenWikilink(rawTarget) {
-  if (!state.vaultPath) return;
+  if (!state.folderPath) return;
   const target = String(rawTarget || '').trim();
   if (!target) return;
   const hashIdx = target.indexOf('#');
@@ -1578,7 +1589,7 @@ async function handleOpenWikilink(rawTarget) {
   });
   if (!ok) return;
   try {
-    await invoke('create_file', { root: state.vaultPath, rel });
+    await invoke('create_file', { root: state.folderPath, rel });
     await refreshTree();
     await openFile(rel);
   } catch (e) {
@@ -1640,7 +1651,7 @@ async function handleOpenLink(rawHref) {
 }
 
 async function requestLinkInsert() {
-  if (!state.vaultPath) return;
+  if (!state.folderPath) return;
   const url = await promptModal({
     title: 'Insert link',
     label: 'URL or path (relative paths resolve from the current note)',
@@ -1651,7 +1662,7 @@ async function requestLinkInsert() {
 }
 
 async function requestWikilinkInsert() {
-  if (!state.vaultPath) return;
+  if (!state.folderPath) return;
   const target = await promptModal({
     title: 'Link to note or file',
     label: 'Path — e.g. filename.md or subfolder/filename.pdf (use | for a custom label)',
@@ -1710,7 +1721,7 @@ function initGraph() {
 
 function graphScopeSummary() {
   const folders = state.settings.graph_folders || [];
-  if (!folders.length) return 'whole vault';
+  if (!folders.length) return 'whole folder';
   if (folders.length === 1) return `folder: ${folders[0]}`;
   return `${folders.length} folders`;
 }
@@ -1725,7 +1736,7 @@ function refreshGraphScopeUI() {
   hint.className = 'graph-scope-hint';
   hint.textContent = 'Show the whole folder (with all subfolders) or pick specific subfolders to include.';
   host.append(title, hint);
-  if (!state.vaultPath) return;
+  if (!state.folderPath) return;
 
   const selected = state.settings.graph_folders || [];
   const applyScope = (next) => {
@@ -1753,7 +1764,7 @@ function refreshGraphScopeUI() {
   if (!state.folders.length) {
     const none = document.createElement('div');
     none.className = 'graph-scope-empty';
-    none.textContent = 'No subfolders in this vault.';
+    none.textContent = 'No subfolders in this folder.';
     host.appendChild(none);
     return;
   }
@@ -1770,6 +1781,7 @@ function refreshGraphScopeUI() {
     const row = document.createElement('label');
     row.className = 'scope-row';
     row.style.setProperty('--depth', depth);
+    row.style.paddingLeft = `${6 + depth * 14}px`;
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     const included = selected.length > 0 && selected.some((s) => folder === s || folder.startsWith(s + '/'));
@@ -1809,12 +1821,12 @@ function scheduleGraphReload() {
 
 async function refreshGraph() {
   graphReloadTimer = null;
-  if (!state.vaultPath || state.sidebarView !== 'graph') return;
+  if (!state.folderPath || state.sidebarView !== 'graph') return;
   const seq = ++graphSeq;
   let data;
   try {
     data = await invoke('scan_graph', {
-      root: state.vaultPath,
+      root: state.folderPath,
       folders: state.settings.graph_folders || [],
     });
   } catch (e) {
@@ -1850,10 +1862,10 @@ function updateSidebarTabsUI() {
 }
 
 function updateToolbarVisibility() {
-  const graphOpen = state.vaultPath && state.sidebarView === 'graph';
+  const graphOpen = state.folderPath && state.sidebarView === 'graph';
   const tab = activeTab();
   const show =
-    !!state.vaultPath &&
+    !!state.folderPath &&
     !graphOpen &&
     tab &&
     tab.kind === 'md' &&
@@ -1862,26 +1874,29 @@ function updateToolbarVisibility() {
 }
 
 function syncMainVisibility() {
-  const hasVault = !!state.vaultPath;
-  const graphOpen = hasVault && state.sidebarView === 'graph';
+  const hasFolder = !!state.folderPath;
+  const graphOpen = hasFolder && state.sidebarView === 'graph';
   const tab = activeTab();
-  const showEditor = !graphOpen && hasVault && tab && tab.kind === 'md';
-  const showPdf = !graphOpen && hasVault && tab && tab.kind === 'pdf';
-  const showEmpty = !graphOpen && (!hasVault || !tab);
+  const showEditor = !graphOpen && hasFolder && tab && tab.kind === 'md';
+  const showPdf = !graphOpen && hasFolder && tab && tab.kind === 'pdf';
+  const showEmpty = !graphOpen && (!hasFolder || !tab);
   $('graph-view').hidden = !graphOpen;
   $('editor-scroll').hidden = !showEditor;
   $('pdf-view').hidden = !showPdf;
   $('empty-state').hidden = !showEmpty;
-  $('tab-bar').hidden = !hasVault;
-  if (!showPdf) state.pdfViewer?.close();
+  $('tab-bar').hidden = !hasFolder;
+  if (!showPdf) {
+    state.pdfViewer?.flushState();
+    state.pdfViewer?.close();
+  }
   if (showEmpty) renderEmptyState();
   state.graphView?.setVisible(graphOpen);
   updateToolbarVisibility();
-  $('tab-add-btn').hidden = !hasVault;
+  $('tab-add-btn').hidden = !hasFolder;
 }
 
 function setSidebarView(view) {
-  if (view === 'graph' && !state.vaultPath) {
+  if (view === 'graph' && !state.folderPath) {
     toast('Open a folder first to view its knowledge graph.');
     return;
   }
@@ -1898,7 +1913,7 @@ function setSidebarView(view) {
     refreshGraph();
     hideContextMenu();
   } else {
-    if (state.vaultPath) displayActiveTab();
+    if (state.folderPath) displayActiveTab();
     syncMainVisibility();
     updateStatus();
     if (activeTab()?.kind === 'md') state.editor.focus();
@@ -1908,7 +1923,7 @@ function setSidebarView(view) {
 function renderEmptyState() {
   const host = $('empty-state');
   host.innerHTML = '';
-  if (!state.vaultPath) {
+  if (!state.folderPath) {
     const wrap = document.createElement('div');
     wrap.className = 'welcome';
     const mark = document.createElement('div');
@@ -1922,7 +1937,7 @@ function renderEmptyState() {
     const btn = document.createElement('button');
     btn.className = 'btn primary big';
     btn.textContent = 'Open a folder';
-    btn.addEventListener('click', pickAndOpenVault);
+    btn.addEventListener('click', pickAndOpenFolder);
     const hint = document.createElement('div');
     hint.className = 'welcome-hint';
     hint.textContent = `${MOD_COMBO}O to open a folder`;
@@ -1930,7 +1945,7 @@ function renderEmptyState() {
     host.appendChild(wrap);
   } else {
     const wrap = document.createElement('div');
-    wrap.className = 'empty-vault';
+    wrap.className = 'empty-folder';
     const title = document.createElement('h2');
     title.textContent = 'No note open';
     const sub = document.createElement('p');
@@ -1945,7 +1960,7 @@ function renderEmptyState() {
     const openBtn = document.createElement('button');
     openBtn.className = 'btn';
     openBtn.textContent = 'Open another folder';
-    openBtn.addEventListener('click', pickAndOpenVault);
+    openBtn.addEventListener('click', pickAndOpenFolder);
     actions.append(newBtn, openBtn);
     wrap.append(title, sub, actions);
     host.appendChild(wrap);
@@ -1956,7 +1971,7 @@ function updateVimStatus() {
   const badge = $('status-vim-mode');
   const tab = activeTab();
   const show =
-    !!state.vaultPath &&
+    !!state.folderPath &&
     state.sidebarView !== 'graph' &&
     !!state.settings.vim_mode &&
     tab &&
@@ -1972,7 +1987,7 @@ function updateVimStatus() {
 }
 
 function updateStatusSave() {
-  if (state.sidebarView === 'graph' || !state.vaultPath) return;
+  if (state.sidebarView === 'graph' || !state.folderPath) return;
   const tab = activeTab();
   const saveEl = $('status-save');
   const dirtyDot = $('status-dirty');
@@ -1992,7 +2007,7 @@ function updateStatus() {
   const cursorEl = $('status-cursor');
   const wordsEl = $('status-words');
   const saveEl = $('status-save');
-  const graphOpen = state.vaultPath && state.sidebarView === 'graph';
+  const graphOpen = state.folderPath && state.sidebarView === 'graph';
   if (graphOpen) {
     fileEl.textContent = 'Knowledge graph';
     dirtyDot.hidden = true;
@@ -2000,9 +2015,9 @@ function updateStatus() {
     wordsEl.textContent = state.graphData
       ? `${state.graphData.nodes.length} note${state.graphData.nodes.length === 1 ? '' : 's'} · ${state.graphData.edges.length} link${state.graphData.edges.length === 1 ? '' : 's'}`
       : '';
-    saveEl.textContent = state.vaultPath || '';
+    saveEl.textContent = state.folderPath || '';
   } else if (!tab) {
-    fileEl.textContent = state.vaultPath ? vaultDisplayName() : '';
+    fileEl.textContent = state.folderPath ? folderDisplayName() : '';
     dirtyDot.hidden = true;
     cursorEl.textContent = '';
     wordsEl.textContent = '';
@@ -2023,10 +2038,10 @@ function updateStatus() {
 }
 
 // ---------------------------------------------------------------------------
-// Vault operations
+// Folder operations
 // ---------------------------------------------------------------------------
 
-async function pickAndOpenVault() {
+async function pickAndOpenFolder() {
   let folder;
   try {
     folder = await invoke('pick_folder');
@@ -2036,22 +2051,22 @@ async function pickAndOpenVault() {
   }
   if (!folder) return;
   try {
-    await openVault(folder);
+    await openFolder(folder);
   } catch (e) {
     toast(e?.message || String(e), 'error');
   }
 }
 
-function sameVaultPath(a, b) {
+function sameFolderPath(a, b) {
   if (!a || !b) return false;
   const norm = (p) => String(p).replace(/[\\/]+$/, '');
   return norm(a) === norm(b);
 }
 
-async function openVault(folder) {
-  if (state.vaultPath && sameVaultPath(folder, state.vaultPath)) {
+async function openFolder(folder) {
+  if (state.folderPath && sameFolderPath(folder, state.folderPath)) {
     // Already open (e.g. `ytt .` from the same folder): keep tabs, refresh files.
-    state.settings.last_vault = folder;
+    state.settings.last_folder = folder;
     saveSettingsSoon();
     await refreshTree();
     return;
@@ -2068,7 +2083,7 @@ async function openVault(folder) {
   }
   hideContextMenu();
   state.pdfViewer?.close();
-  state.vaultPath = folder;
+  state.folderPath = folder;
   state.tree = tree;
   rebuildFileIndex();
   state.tabs = [];
@@ -2082,10 +2097,10 @@ async function openVault(folder) {
   if ((state.settings.graph_folders || []).length) {
     state.settings.graph_folders = state.settings.graph_folders.filter((f) => state.folderSet.has(f));
   }
-  state.settings.last_vault = folder;
+  state.settings.last_folder = folder;
   saveSettingsSoon();
-  $('vault-name').textContent = vaultDisplayName();
-  $('vault-name').title = folder;
+  $('folder-name').textContent = folderDisplayName();
+  $('folder-name').title = folder;
   updateSidebarTabsUI();
   renderTabs();
   renderTree();
@@ -2095,7 +2110,7 @@ async function openVault(folder) {
 }
 
 async function closeAllTabsAndShowWelcome() {
-  state.vaultPath = null;
+  state.folderPath = null;
   state.tree = [];
   state.filePaths = [];
   state.folders = [];
@@ -2103,10 +2118,10 @@ async function closeAllTabsAndShowWelcome() {
   state.folderSet = new Set();
   state.tabs = [];
   state.activeTabId = null;
-  state.settings.last_vault = null;
+  state.settings.last_folder = null;
   saveSettingsSoon();
-  $('vault-name').textContent = 'No folder opened';
-  $('vault-name').title = 'No folder opened';
+  $('folder-name').textContent = 'No folder opened';
+  $('folder-name').title = 'No folder opened';
   renderTabs();
   renderTree();
   syncMainVisibility();
@@ -2133,6 +2148,73 @@ function setVimEnabled(enabled, { persist = true } = {}) {
   }
   updateVimToggleUI();
   if (persist) saveSettingsSoon();
+}
+
+function installTabDragging() {
+  const host = $('tabs');
+  host.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.isPrimary === false) return;
+    const tabEl = e.target.closest('.tab');
+    if (!tabEl || e.target.closest('.tab-close')) return;
+    const tabId = Number(tabEl.dataset.tabId);
+    const startX = e.clientX;
+    const pointerId = e.pointerId;
+    let moved = false;
+
+    const onMove = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < 6) return;
+      if (!moved) {
+        moved = true;
+        tabDrag = { id: tabId, moved: true };
+        document.body.classList.add('tab-dragging');
+        const current = host.querySelector(`.tab[data-tab-id="${tabId}"]`);
+        if (current) current.classList.add('dragging');
+      }
+      ev.preventDefault();
+      const others = Array.from(host.querySelectorAll('.tab')).filter(
+        (node) => Number(node.dataset.tabId) !== tabId
+      );
+      let insertAt = others.length;
+      for (let i = 0; i < others.length; i++) {
+        const rect = others[i].getBoundingClientRect();
+        if (ev.clientX < rect.left + rect.width / 2) {
+          insertAt = i;
+          break;
+        }
+      }
+      const currentIndex = state.tabs.findIndex((t) => t.id === tabId);
+      if (currentIndex === -1) return;
+      if (currentIndex !== insertAt) {
+        const [movedTab] = state.tabs.splice(currentIndex, 1);
+        state.tabs.splice(insertAt, 0, movedTab);
+        renderTabs();
+        const draggedEl = host.querySelector(`.tab[data-tab-id="${tabId}"]`);
+        if (draggedEl) draggedEl.classList.add('dragging');
+      }
+    };
+    const onUp = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('tab-dragging');
+      if (moved) {
+        suppressTabClick = true;
+        setTimeout(() => {
+          suppressTabClick = false;
+        }, 100);
+        tabDrag = null;
+        renderTabs();
+      } else {
+        tabDrag = null;
+      }
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
 }
 
 function installSidebarResizer() {
@@ -2170,7 +2252,7 @@ function installSidebarResizer() {
 }
 
 function bindEvents() {
-  $('open-folder-btn').addEventListener('click', pickAndOpenVault);
+  $('open-folder-btn').addEventListener('click', pickAndOpenFolder);
   $('new-note-btn').addEventListener('click', () => createNoteIn(state.selectedFolder || ''));
   $('new-folder-btn').addEventListener('click', () => createFolderIn(state.selectedFolder || ''));
   $('refresh-tree-btn').addEventListener('click', () => refreshTree());
@@ -2287,7 +2369,7 @@ function bindEvents() {
       saveActiveTab();
     } else if (k === 'o') {
       e.preventDefault();
-      pickAndOpenVault();
+      pickAndOpenFolder();
     } else if (k === 'n') {
       e.preventDefault();
       createNoteIn(state.selectedFolder || (activeTab() ? dirname(activeTab().path) : ''));
@@ -2307,9 +2389,10 @@ function bindEvents() {
   window.addEventListener('focus', async () => {
     if (!$('modal-overlay').hidden) return;
     await reloadThemesFromDisk();
-    if (state.vaultPath) refreshTree();
+    if (state.folderPath) refreshTree();
   });
 
+  installTabDragging();
   installSidebarResizer();
 }
 
@@ -2318,8 +2401,8 @@ function setupNativeEventListeners() {
     const folder = event?.payload;
     if (!folder || typeof folder !== 'string') return;
     try {
-      await openVault(folder);
-      toast(`Opened ${vaultDisplayName()} from ytt`, 'info', 2500);
+      await openFolder(folder);
+      toast(`Opened ${folderDisplayName()} from ytt`, 'info', 2500);
     } catch (e) {
       toast(e?.message || String(e), 'error');
     }
@@ -2351,9 +2434,13 @@ async function init() {
   initGraph();
   state.pdfViewer = new PdfViewer($('pdf-view'), {
     onOpenExternal: (tab) => {
-      invoke('open_in_default_app', { root: state.vaultPath, rel: tab.path }).catch((e) =>
+      invoke('open_in_default_app', { root: state.folderPath, rel: tab.path }).catch((e) =>
         toast(e?.message || String(e), 'error')
       );
+    },
+    onStateChange: (tabId, pdfState) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (tab && tab.kind === 'pdf') tab.pdfState = pdfState;
     },
   });
   state.editor = new CmEditor({ parent: $('editor-host'), callbacks: editorCallbacks });
@@ -2374,13 +2461,13 @@ async function init() {
   syncMainVisibility();
   updateStatus();
 
-  // A folder passed via `ytt` / `--open-folder` wins over the remembered vault.
+  // A folder passed via `ytt` / `--open-folder` wins over the remembered folder.
   let openedFromCli = false;
   try {
     const initialFolder = await invoke('take_initial_folder');
     if (initialFolder) {
       try {
-        await openVault(initialFolder);
+        await openFolder(initialFolder);
         openedFromCli = true;
       } catch (e) {
         toast(e?.message || String(e), 'error');
@@ -2391,13 +2478,13 @@ async function init() {
   }
 
   if (!openedFromCli) {
-    if (state.settings.last_vault) {
+    if (state.settings.last_folder) {
       try {
-        await openVault(state.settings.last_vault);
+        await openFolder(state.settings.last_folder);
       } catch (e) {
-        state.settings.last_vault = null;
+        state.settings.last_folder = null;
         saveSettingsSoon();
-        state.vaultPath = null;
+        state.folderPath = null;
         renderTree();
         syncMainVisibility();
         updateStatus();

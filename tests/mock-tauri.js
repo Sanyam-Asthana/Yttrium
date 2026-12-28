@@ -12,9 +12,10 @@ export async function installMock(page, fixture) {
       const files = { ...fixture.files };
       const dirs = new Set(fixture.dirs || []);
       const pdfBase64 = fixture.pdfBase64 || null;
+      const pdfFiles = fixture.pdfFiles || {};
       const calls = [];
       const settings = fixture.settings || {
-        last_vault: fixture.vaultPath || null,
+        last_folder: fixture.folderPath || null,
         vim_mode: true,
         show_toolbar: true,
         theme: 'default',
@@ -190,8 +191,9 @@ export async function installMock(page, fixture) {
         async read_file_bytes({ root, rel }) {
           if (!hasFile(rel)) throw `File not found: ${rel}`;
           let bytes;
-          if (/\.pdf$/i.test(rel) && pdfBase64) {
-            const bin = atob(pdfBase64);
+          const pdfData = pdfFiles[rel] || pdfBase64;
+          if (/\.pdf$/i.test(rel) && pdfData) {
+            const bin = atob(pdfData);
             bytes = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
           } else {

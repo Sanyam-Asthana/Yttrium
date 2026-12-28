@@ -207,17 +207,17 @@ ytt ~/notes/wiki    # relative and absolute paths both work
 
 - **Live-preview editor**: the line with your cursor shows raw Markdown; all other lines render inline — headings, **bold**, *italic*, ~~strikethrough~~, `inline code`, code blocks, quotes, lists, clickable task checkboxes, tables, horizontal rules and images.
 - **Formatting toolbar** for headings, bold, italic, strikethrough, inline code, bullet/numbered/task lists, quotes, code blocks, horizontal rules, links and wikilinks. Show or hide it anytime with the **Toolbar** button in the lower sidebar panel.
-- **Tabs** with their own undo history, cursor and scroll positions. Dirty tabs show a dot while changes are waiting to save.
+- **Tabs** with their own undo history, cursor and scroll positions; drag tabs to reorder them. Dirty tabs show a dot while changes are waiting to save.
 - **Autosave** shortly after you stop typing, plus `⌘S` to save immediately.
-- **Explorer**: folders and files in a tree; right-click for rename, delete, copy path, copy wiki link, or create notes inside a subfolder.
+- **Explorer**: folders and files in a tree, with subfolder contents indented; right-click for rename, delete, copy path, copy wiki link, or create notes inside a subfolder.
 
 ### Wikilinks and files
 
-- `[[filename.md]]` — link by name or path from the vault root.
+- `[[filename.md]]` — link by name or path from the folder root.
 - `[[subfolder/filename.md]]` — links use normal relative paths.
-- `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, zoom, fit-width and an “Open externally” button.
+- `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, **Single Page** / **Scrolling** modes, selectable text, toolbar and pinch-to-zoom, fit-width, an “Open externally” button, and per-tab view state (page, mode, zoom and scroll position are restored when you switch tabs).
 - `[[filename.md|Custom label]]` — show custom text for a link.
-- Links try the vault root first, then the current note's folder, then a unique filename anywhere in the vault. `[[filename.md]]` therefore works from subfolders too.
+- Links try the folder root first, then the current note's folder, then a unique filename anywhere in the folder. `[[filename.md]]` therefore works from subfolders too.
 - **Opening links:** `⌘`-click (Cmd on macOS; `Ctrl`-click also works on macOS) or `Ctrl`-click (Linux/Windows) **only on the link text** opens the target in a new tab, external URL, or jumps to a heading for section links such as `[Jump](#my-heading)` and `[Other](note.md#section)`. Hovering any link shows a pointer cursor and an OS-specific tooltip (“Cmd+Click to follow” on macOS, “Ctrl+Click to follow” on Linux/Windows). A plain click — even on a link — just moves the cursor so you can edit; clicking elsewhere on a line that contains a link never opens it.
 - **Tables:** GFM pipe tables render as real HTML tables (alignment, bold, italic, code, links and wikilink labels). Drag any table edge or column/row border to resize columns and rows (sizes are kept while the app is running). Clicking a rendered table shows its raw Markdown for editing; move the cursor to another line to render it again.
 - Cmd/Ctrl-clicking a missing `.md` link asks whether to create the note.
@@ -229,7 +229,7 @@ ytt ~/notes/wiki    # relative and absolute paths both work
 - The **Graph** tab shows markdown files as nodes and wikilink references as arrows. Nodes are coloured by top-level folder.
 - Drag nodes to rearrange them; drag the empty background to pan; scroll or pinch to zoom; click a node to open its note; **Re-layout** restarts the force layout and **Fit** centres the graph.
 - **Graph scope** (in the sidebar while the graph is open):
-  - **Whole folder** shows all notes in the vault, including every subfolder.
+  - **Whole folder** shows all notes in the folder, including every subfolder.
   - Or tick specific subfolders to graph only those notes (selecting a parent folder automatically includes its subfolders).
 
 ### Vim keybindings
@@ -316,7 +316,7 @@ Themes are simply CSS variables on `:root`:
   /* …plus hover/active/overlay, danger/success, code, selection, shadow vars */
 
   /* Knowledge graph */
-  --graph-node-color: #c2410c;                  /* notes in the vault root / fallback */
+  --graph-node-color: #c2410c;                  /* notes in the folder root / fallback */
   --graph-node-palette: #c2410c, #0f766e, #7c3aed, #2563eb, #be123c,
     #a16207, #0e7490, #4d7c0f, #9333ea, #b45309; /* one colour per top-level folder */
   --graph-edge-color: #cdc7ba;                  /* link lines and arrowheads */
@@ -328,7 +328,7 @@ Themes are simply CSS variables on `:root`:
 Graph node colours, edge colours and edge thickness are all theme variables —
 edit them in the Theme modal (or a theme `.css` file) to restyle the knowledge
 graph live. `--graph-node-palette` is a comma-separated list assigned to
-top-level folders in alphabetical order; notes directly in the vault root use
+top-level folders in alphabetical order; notes directly in the folder root use
 `--graph-node-color`. Hovered edges use `--graph-edge-highlight-color` and are
 drawn 1.6× thicker.
 

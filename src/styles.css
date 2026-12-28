@@ -200,7 +200,7 @@ button {
   color: var(--fg);
 }
 
-.vault-name {
+.folder-name {
   font-size: 11.5px;
   color: var(--fg-muted);
   white-space: nowrap;
@@ -315,7 +315,7 @@ button {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 6px 3px calc(6px + var(--depth, 0) * 14px);
+  padding: 3px 6px;
   border-radius: 5px;
   font-size: 12.5px;
   color: var(--fg);
@@ -418,7 +418,7 @@ button {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 6px 4px calc(6px + var(--depth, 0) * 14px);
+  padding: 4px 6px;
   border-radius: 5px;
   font-size: 12.5px;
   cursor: pointer;
@@ -558,6 +558,14 @@ button {
 .tab:hover {
   background: var(--bg-hover);
   color: var(--fg);
+}
+.tab.dragging {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+body.tab-dragging {
+  cursor: grabbing;
+  user-select: none;
 }
 .tab.active {
   background: var(--bg);
@@ -755,13 +763,31 @@ button {
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .pdf-nav,
-.pdf-zoom {
+.pdf-zoom,
+.pdf-view-mode {
   display: flex;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
+}
+.pdf-zoom-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+  min-width: 38px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-mode-btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.pdf-mode-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .pdf-btn {
   width: 24px;
@@ -802,13 +828,81 @@ button {
   background: var(--bg-panel);
   position: relative;
 }
-.pdf-canvas {
+.pdf-pages {
   display: block;
-  margin: 0 auto;
+}
+.pdf-page {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto 18px;
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 3px;
   box-shadow: var(--shadow);
+  line-height: 0;
+}
+.pdf-page:last-child {
+  margin-bottom: 0;
+}
+.pdf-canvas {
+  display: block;
+  background: #ffffff;
+  user-select: none;
+}
+/* Minimal subset of PDF.js text layer styles needed for selectable text. */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+  --min-font-size: 1;
+  --total-scale-factor: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer span,
+.textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer .markedContent {
+  display: contents;
+}
+.textLayer span[role='img'] {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+.textLayer ::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: transparent;
+}
+.textLayer br::selection {
+  background: transparent;
 }
 .pdf-status {
   position: absolute;
@@ -964,17 +1058,17 @@ button {
   font-size: 11.5px;
   color: var(--fg-faint);
 }
-.empty-vault {
+.empty-folder {
   text-align: center;
   max-width: 440px;
   user-select: text;
 }
-.empty-vault h2 {
+.empty-folder h2 {
   margin: 0 0 8px;
   font-size: 18px;
   color: var(--fg);
 }
-.empty-vault p {
+.empty-folder p {
   margin: 0 0 16px;
   font-size: 13px;
   color: var(--fg-muted);

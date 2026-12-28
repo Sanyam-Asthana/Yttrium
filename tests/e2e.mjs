@@ -1,5 +1,5 @@
 // End-to-end UI test: serves the production bundle, launches Helium/Chromium
-// via playwright-core, and mocks the Tauri IPC layer with an in-memory vault.
+// via playwright-core, and mocks the Tauri IPC layer with an in-memory folder.
 // Run with: npm run build && node tests/e2e.mjs
 
 import http from 'node:http';
@@ -97,16 +97,24 @@ function startServer() {
 const DATA_IMAGE =
   "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='140'%20height='64'%3E%3Crect%20width='140'%20height='64'%20rx='8'%20fill='%23c2410c'/%3E%3Ctext%20x='70'%20y='38'%20font-size='16'%20text-anchor='middle'%20fill='white'%3Eimage%3C/text%3E%3C/svg%3E";
 
-function makeMinimalPdf(text) {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 220] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
-    null,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ];
-  const stream = `BT /F1 20 Tf 40 110 Td (${text}) Tj ET`;
-  objects[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+function makeMinimalPdf(textOrPages) {
+  const texts = Array.isArray(textOrPages) ? textOrPages : [textOrPages];
+  const pageCount = texts.length;
+  const fontId = 3 + pageCount * 2;
+  const objects = [];
+  objects[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+  const kids = texts.map((_, i) => `${3 + i * 2} 0 R`).join(' ');
+  objects[1] = `<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>`;
+  texts.forEach((text, i) => {
+    const pageId = 3 + i * 2;
+    const streamId = pageId + 1;
+    objects[pageId - 1] =
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 220] /Contents ${streamId} 0 R ` +
+      `/Resources << /Font << /F1 ${fontId} 0 R >> >> >>`;
+    const stream = `BT /F1 20 Tf 40 110 Td (${text}) Tj ET`;
+    objects[streamId - 1] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  });
+  objects[fontId - 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
   let pdf = '%PDF-1.4\n';
   const offsets = [0];
   objects.forEach((body, i) => {
@@ -121,10 +129,16 @@ function makeMinimalPdf(text) {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
   return Buffer.from(pdf, 'latin1').toString('base64');
 }
-
 const fixture = {
-  vaultPath: '/mock/vault',
+  folderPath: '/mock/folder',
   pdfBase64: makeMinimalPdf('Yttrium PDF test'),
+  pdfFiles: {
+    'sub/second.pdf': makeMinimalPdf([
+      'Second PDF page one',
+      'Second PDF page two',
+      'Second PDF page three',
+    ]),
+  },
   files: {
     'index.md': [
       '# Welcome to Yttrium',
@@ -177,10 +191,11 @@ const fixture = {
     ].join('\n'),
     'folder2/deep/third.md': '# Third\n\nNo links here.\n',
     'sub/paper.pdf': '%PDF-1.4 mock',
+    'sub/second.pdf': '%PDF-1.4 mock',
   },
   dirs: ['sub', 'folder2', 'folder2/deep', 'emptyfolder'],
   settings: {
-    last_vault: '/mock/vault',
+    last_folder: '/mock/folder',
     vim_mode: true,
     show_toolbar: true,
     theme: 'default',
@@ -315,15 +330,27 @@ async function main() {
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
 
   // ------------------------------------------------------------------
-  // Boot & vault restore
+  // Boot & folder restore
   // ------------------------------------------------------------------
-  await page.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'vault');
+  await page.waitForFunction(() => document.getElementById('folder-name')?.textContent === 'folder');
   await page.waitForSelector('.tree-row.file[data-path="index.md"]');
-  check('Vault folder name shown in sidebar', (await page.textContent('#vault-name')) === 'vault');
+  check('Folder folder name shown in sidebar', (await page.textContent('#folder-name')) === 'folder');
   const treeText = await page.textContent('#file-tree');
   check('File tree lists notes and subfolders', treeText.includes('index.md') && treeText.includes('sub') && treeText.includes('folder2'));
+  const treeIndent = await page.evaluate(() => {
+    const pad = (path) => {
+      const row = document.querySelector(`.tree-row.file[data-path="${path}"]`);
+      return row ? parseFloat(getComputedStyle(row).paddingLeft) : NaN;
+    };
+    return { root: pad('index.md'), sub: pad('sub/other.md'), deep: pad('folder2/deep/third.md') };
+  });
+  check(
+    'Subfolder contents are indented in the file tree',
+    treeIndent.sub >= treeIndent.root + 12 && treeIndent.deep > treeIndent.sub,
+    JSON.stringify(treeIndent)
+  );
   check('Empty state shown when no tab is open', (await page.textContent('#empty-state')).includes('No note open'));
-  await page.screenshot({ path: `${outDir}/00-empty-vault.png` });
+  await page.screenshot({ path: `${outDir}/00-empty-folder.png` });
 
   // ------------------------------------------------------------------
   // Open note & live preview
@@ -738,7 +765,7 @@ async function main() {
   await page.click('#modal-confirm');
   await page.waitForFunction(() => document.querySelector('.tab.active .tab-title')?.textContent === 'toolbar-test');
   await page.waitForTimeout(150);
-  check('New note created in vault', (await page.evaluate(() => window.__mock.files['toolbar-test.md'])) === '');
+  check('New note created in folder', (await page.evaluate(() => window.__mock.files['toolbar-test.md'])) === '');
   await page.click('.cm-content');
   await page.keyboard.type('Hello world');
   await page.click('.fmt-btn[data-cmd="h1"]');
@@ -844,7 +871,7 @@ async function main() {
   await page.waitForSelector('#graph-view:not([hidden])');
   await page.waitForFunction(() => document.getElementById('graph-counts')?.textContent.includes('notes'));
   const counts = await page.textContent('#graph-counts');
-  check('Graph counts notes, links and scope', /notes/.test(counts) && /links/.test(counts) && counts.includes('whole vault'), counts);
+  check('Graph counts notes, links and scope', /notes/.test(counts) && /links/.test(counts) && counts.includes('whole folder'), counts);
   const canvasData = await page.evaluate(() => {
     const c = document.getElementById('graph-canvas');
     const ctx = c.getContext('2d');
@@ -982,7 +1009,7 @@ async function main() {
   check('Graph folder selection persisted in settings', JSON.stringify(await page.evaluate(() => window.__mock.settings.graph_folders)) === JSON.stringify(['sub']));
   // Whole folder
   await page.click('.scope-all input');
-  await page.waitForFunction(() => document.getElementById('graph-counts')?.textContent.includes('whole vault'));
+  await page.waitForFunction(() => document.getElementById('graph-counts')?.textContent.includes('whole folder'));
   check('Whole folder option restores full graph', true);
 
   // Fit & click node to open note
@@ -1019,6 +1046,43 @@ async function main() {
   check('PDF viewer shows page count', (await page.textContent('.pdf-page-label')) === '1 / 1');
   check('Toolbar hidden for PDF tab', await page.$eval('#toolbar', (el) => el.hidden));
   check('Active tab is PDF kind', (await page.$('.tab.active .tab-icon.kind-pdf')) !== null);
+  check(
+    'PDF view mode buttons default to Single Page',
+    (await page.$$eval('.pdf-mode-btn', (els) => els.map((e) => [e.textContent, e.classList.contains('active')]))).some(
+      ([text, active]) => text === 'Single Page' && active
+    ) &&
+      (await page.$$eval('.pdf-mode-btn', (els) => els.map((e) => e.textContent))).includes('Scrolling')
+  );
+
+  // Selectable text layer over the canvas.
+  await page.waitForSelector('#pdf-view .textLayer span');
+  const pdfTextInfo = await page.evaluate(() => {
+    const spans = Array.from(document.querySelectorAll('#pdf-view .textLayer span'));
+    const span = spans.find((s) => s.textContent.includes('Yttrium'));
+    return {
+      text: spans.map((s) => s.textContent).join(' '),
+      userSelect: span ? getComputedStyle(span).userSelect : '',
+      rect: span ? span.getBoundingClientRect().toJSON() : null,
+    };
+  });
+  check(
+    'PDF text layer exposes selectable text',
+    pdfTextInfo.text.includes('Yttrium PDF test') &&
+      pdfTextInfo.userSelect === 'text' &&
+      pdfTextInfo.rect &&
+      pdfTextInfo.rect.width > 30,
+    JSON.stringify(pdfTextInfo)
+  );
+  const textRect = pdfTextInfo.rect;
+  await page.mouse.move(textRect.x + 2, textRect.y + textRect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(textRect.x + textRect.width - 2, textRect.y + textRect.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const selectedPdfText = await page.evaluate(() => window.getSelection().toString());
+  check('PDF text can be selected with the mouse', selectedPdfText.includes('Yttrium PDF test'), selectedPdfText);
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+
   await page.screenshot({ path: `${outDir}/06-pdf-tab.png` });
   await page.click('#pdf-view .pdf-toolbar .tool-btn:has-text("Open externally")');
   await page.waitForTimeout(100);
@@ -1032,6 +1096,225 @@ async function main() {
   await page.waitForFunction(() => document.getElementById('pdf-view') && !document.getElementById('pdf-view').hidden);
   await page.waitForSelector('.pdf-canvas-wrap');
   check('Clicking PDF wikilink opens the PDF tab', (await page.textContent('.pdf-toolbar .pdf-name')) === 'sub/paper.pdf');
+
+  // Multi-page PDF: Single Page / Scrolling, pinch zoom, and per-tab state.
+  await page.click('.tree-row.file[data-path="sub/second.pdf"]');
+  await page.waitForFunction(() => document.querySelector('.pdf-name')?.textContent === 'sub/second.pdf');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.pdf-page-label')?.textContent === '1 / 3' &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  check('Multi-page PDF loads in single-page view', (await page.textContent('.pdf-page-label')) === '1 / 3');
+  await page.click('#pdf-view .pdf-nav button[title="Next page"]');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.pdf-page-label')?.textContent === '2 / 3' &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  check('Next page button navigates to page 2', (await page.textContent('.pdf-page-label')) === '2 / 3');
+
+  await page.click('.pdf-mode-btn[data-pdf-mode="scroll"]');
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.pdf-page').length === 3 &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  await page.waitForFunction(() => document.querySelector('.pdf-page-label')?.textContent === '2 / 3');
+  const scrollViewInfo = await page.evaluate(() => {
+    const wrap = document.querySelector('.pdf-canvas-wrap');
+    const spans = Array.from(document.querySelectorAll('.pdf-page .textLayer span')).map(
+      (s) => s.textContent
+    );
+    return {
+      pages: document.querySelectorAll('.pdf-page').length,
+      canvases: document.querySelectorAll('.pdf-page .pdf-canvas').length,
+      text: spans.join(' '),
+      scrollHeight: wrap.scrollHeight,
+      clientHeight: wrap.clientHeight,
+      scrollTop: wrap.scrollTop,
+      label: document.querySelector('.pdf-page-label')?.textContent,
+      mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
+    };
+  });
+  check(
+    'Scrolling view renders all pages vertically with text layers',
+    scrollViewInfo.pages === 3 &&
+      scrollViewInfo.canvases === 3 &&
+      scrollViewInfo.text.includes('Second PDF page one') &&
+      scrollViewInfo.text.includes('Second PDF page three') &&
+      scrollViewInfo.scrollHeight > scrollViewInfo.clientHeight &&
+      scrollViewInfo.scrollTop > 0 &&
+      scrollViewInfo.label === '2 / 3' &&
+      scrollViewInfo.mode === 'Scrolling',
+    JSON.stringify(scrollViewInfo)
+  );
+  await page.evaluate(() => {
+    const wrap = document.querySelector('.pdf-canvas-wrap');
+    const pageEl = document.querySelectorAll('.pdf-page')[2];
+    wrap.scrollTop = pageEl.offsetTop - 18;
+    wrap.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForFunction(() => document.querySelector('.pdf-page-label')?.textContent === '3 / 3');
+  check('Scrolling updates the current page label', true);
+  await page.evaluate(() => {
+    const wrap = document.querySelector('.pdf-canvas-wrap');
+    const pageEl = document.querySelectorAll('.pdf-page')[1];
+    wrap.scrollTop = pageEl.offsetTop - 18;
+    wrap.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForFunction(() => document.querySelector('.pdf-page-label')?.textContent === '2 / 3');
+  await page.click('.pdf-mode-btn[data-pdf-mode="single"]');
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.pdf-page').length === 1 &&
+      document.querySelector('.pdf-status')?.hidden === true &&
+      document.querySelector('.pdf-page-label')?.textContent === '2 / 3'
+  );
+  check('Switching back to Single Page keeps the current page', true);
+
+  // Pinch gesture (Ctrl+wheel / trackpad pinch) zooms the PDF.
+  const beforePinch = await page.evaluate(() => ({
+    width: document.querySelector('.pdf-canvas').getBoundingClientRect().width,
+    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+  }));
+  await page.dispatchEvent('.pdf-canvas-wrap', 'wheel', {
+    deltaY: -120,
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await page.waitForFunction(
+    (before) => {
+      const canvas = document.querySelector('.pdf-canvas');
+      return canvas && canvas.getBoundingClientRect().width > before.width + 20;
+    },
+    beforePinch
+  );
+  await page.waitForFunction(() => document.querySelector('.pdf-status')?.hidden === true);
+  const afterPinchIn = await page.evaluate(() => ({
+    width: document.querySelector('.pdf-canvas').getBoundingClientRect().width,
+    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+  }));
+  check('Pinch gesture zooms the PDF in', afterPinchIn.width > beforePinch.width && afterPinchIn.zoom !== beforePinch.zoom, JSON.stringify({ beforePinch, afterPinchIn }));
+  await page.dispatchEvent('.pdf-canvas-wrap', 'wheel', {
+    deltaY: 120,
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await page.waitForFunction(
+    (afterIn) => {
+      const canvas = document.querySelector('.pdf-canvas');
+      const zoom = document.querySelector('.pdf-zoom-label')?.textContent;
+      return canvas && canvas.getBoundingClientRect().width < afterIn.width - 10 && zoom !== afterIn.zoom;
+    },
+    afterPinchIn
+  );
+  await page.waitForFunction(() => document.querySelector('.pdf-status')?.hidden === true);
+  const afterPinchOut = await page.evaluate(() => ({
+    width: document.querySelector('.pdf-canvas').getBoundingClientRect().width,
+    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+  }));
+  check('Pinch gesture zooms the PDF out', afterPinchOut.width < afterPinchIn.width && afterPinchOut.zoom !== afterPinchIn.zoom, JSON.stringify({ afterPinchIn, afterPinchOut }));
+
+  // Store distinct state on the multi-page PDF, switch away, and restore it.
+  await page.click('.pdf-mode-btn[data-pdf-mode="scroll"]');
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.pdf-page').length === 3 &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  await page.evaluate(() => {
+    const wrap = document.querySelector('.pdf-canvas-wrap');
+    const pageEl = document.querySelectorAll('.pdf-page')[1];
+    wrap.scrollTop = pageEl.offsetTop - 18;
+    wrap.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForFunction(() => document.querySelector('.pdf-page-label')?.textContent === '2 / 3');
+  await page.waitForTimeout(80);
+  const savedSecondState = await page.evaluate(() => ({
+    label: document.querySelector('.pdf-page-label')?.textContent,
+    mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
+    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+    scrollTop: document.querySelector('.pdf-canvas-wrap').scrollTop,
+    pages: document.querySelectorAll('.pdf-page').length,
+  }));
+  await page.click('.tab:has-text("paper.pdf")');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.pdf-name')?.textContent === 'sub/paper.pdf' &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  const paperRestored = await page.evaluate(() => ({
+    label: document.querySelector('.pdf-page-label')?.textContent,
+    mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
+    pages: document.querySelectorAll('.pdf-page').length,
+  }));
+  check(
+    'Switching PDF tabs keeps each PDF state independent',
+    paperRestored.label === '1 / 1' &&
+      paperRestored.mode === 'Single Page' &&
+      paperRestored.pages === 1,
+    JSON.stringify(paperRestored)
+  );
+  await page.click('.tab:has-text("second.pdf")');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.pdf-name')?.textContent === 'sub/second.pdf' &&
+      document.querySelector('.pdf-status')?.hidden === true
+  );
+  const restoredSecondState = await page.evaluate(() => ({
+    label: document.querySelector('.pdf-page-label')?.textContent,
+    mode: document.querySelector('.pdf-mode-btn.active')?.textContent,
+    zoom: document.querySelector('.pdf-zoom-label')?.textContent,
+    scrollTop: document.querySelector('.pdf-canvas-wrap').scrollTop,
+    pages: document.querySelectorAll('.pdf-page').length,
+  }));
+  check(
+    'PDF tab restores page, view mode, zoom, and scroll state',
+    restoredSecondState.label === savedSecondState.label &&
+      restoredSecondState.mode === savedSecondState.mode &&
+      restoredSecondState.zoom === savedSecondState.zoom &&
+      restoredSecondState.pages === savedSecondState.pages &&
+      Math.abs(restoredSecondState.scrollTop - savedSecondState.scrollTop) < 4,
+    JSON.stringify({ savedSecondState, restoredSecondState })
+  );
+
+  // Drag a tab to reorder the tab bar; it stays active and keeps its state.
+  const activeTabTitleBefore = await page.textContent('.tab.active .tab-title');
+  const tabBoxesBefore = await page.$$eval('.tabs .tab', (els) =>
+    els.map((el) => ({
+      title: el.querySelector('.tab-title')?.textContent || '',
+      rect: el.getBoundingClientRect().toJSON(),
+    }))
+  );
+  const activeIndexBefore = tabBoxesBefore.findIndex((t) => t.title === activeTabTitleBefore);
+  const activeTabBox = await page.locator('.tab.active').boundingBox();
+  const targetTabBox =
+    activeIndexBefore > 0
+      ? await page.locator('.tabs .tab').first().boundingBox()
+      : await page.locator('.tabs .tab').last().boundingBox();
+  const dropX = activeIndexBefore > 0 ? targetTabBox.x + 6 : targetTabBox.x + targetTabBox.width - 6;
+  await page.mouse.move(activeTabBox.x + activeTabBox.width / 2, activeTabBox.y + activeTabBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dropX, activeTabBox.y + activeTabBox.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(120);
+  const tabTitlesAfter = await page.$$eval('.tabs .tab .tab-title', (els) => els.map((e) => e.textContent));
+  const movedToExpectedEdge =
+    activeIndexBefore > 0
+      ? tabTitlesAfter[0] === activeTabTitleBefore
+      : tabTitlesAfter[tabTitlesAfter.length - 1] === activeTabTitleBefore;
+  check(
+    'Tabs can be dragged to reorder them',
+    movedToExpectedEdge && tabTitlesAfter.length === tabBoxesBefore.length,
+    JSON.stringify({ before: tabBoxesBefore.map((t) => t.title), after: tabTitlesAfter })
+  );
+  check(
+    'Dragging a tab keeps it active',
+    (await page.textContent('.tab.active .tab-title')) === activeTabTitleBefore
+  );
 
   // ------------------------------------------------------------------
   // Themes: every theme is its own CSS file; multiple custom themes
@@ -1271,7 +1554,7 @@ async function main() {
   check('Vim toggle shows ON again', (await page.textContent('#vim-toggle-state')) === 'ON');
   await page.waitForTimeout(500);
   check('Saved settings keep vim_mode true', (await page.evaluate(() => window.__mock.settings.vim_mode)) === true);
-  check('Saved settings keep last_vault', (await page.evaluate(() => window.__mock.settings.last_vault)) === '/mock/vault');
+  check('Saved settings keep last_folder', (await page.evaluate(() => window.__mock.settings.last_folder)) === '/mock/folder');
 
   await page.screenshot({ path: `${outDir}/08-final.png` });
 
@@ -1285,15 +1568,15 @@ async function main() {
   const page2Errors = [];
   page2.on('pageerror', (e) => page2Errors.push(String(e)));
   const fixture2 = {
-    vaultPath: '/mock/vault2',
-    pickFolder: '/mock/vault2',
+    folderPath: '/mock/folder2',
+    pickFolder: '/mock/folder2',
     files: {
       'welcome.md': '# Welcome note\n\nOpened via folder picker.\n',
       'notes.txt': 'plain text file\n',
     },
     dirs: ['docs'],
     settings: {
-      last_vault: null,
+      last_folder: null,
       vim_mode: true,
       show_toolbar: true,
       theme: 'default',
@@ -1309,7 +1592,7 @@ async function main() {
   check('Welcome screen shown on first run', (await page2.textContent('.welcome')).includes('Yttrium'));
   await page2.screenshot({ path: `${outDir}/09-welcome.png` });
   await page2.click('.welcome .btn.primary');
-  await page2.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'vault2');
+  await page2.waitForFunction(() => document.getElementById('folder-name')?.textContent === 'folder2');
   await page2.waitForSelector('.tree-row.file[data-path="welcome.md"]');
   check('Folder picker opens chosen folder', (await page2.textContent('#file-tree')).includes('welcome.md'));
   await page2.click('.tree-row.file[data-path="notes.txt"]');
@@ -1337,14 +1620,14 @@ async function main() {
     });
   });
   const fixture3 = {
-    vaultPath: '/mock/linux-vault',
+    folderPath: '/mock/linux-folder',
     files: {
       'home.md': '# Linux home\n\nGo to [[notes.md|Linux note]].\n',
       'notes.md': '# Linux note\n\nHello from Linux.\n',
     },
     dirs: [],
     settings: {
-      last_vault: '/mock/linux-vault',
+      last_folder: '/mock/linux-folder',
       vim_mode: true,
       show_toolbar: true,
       theme: 'default',
@@ -1426,15 +1709,15 @@ async function main() {
   const page4Errors = [];
   page4.on('pageerror', (e) => page4Errors.push(String(e)));
   const fixture4 = {
-    vaultPath: '/mock/cli-vault',
-    initialFolder: '/mock/cli-vault',
+    folderPath: '/mock/cli-folder',
+    initialFolder: '/mock/cli-folder',
     files: {
       'from-cli.md': '# Opened from CLI\n\nHello.\n',
       'old-note.md': '# Old note\n',
     },
     dirs: [],
     settings: {
-      last_vault: '/mock/old-vault',
+      last_folder: '/mock/old-folder',
       vim_mode: true,
       show_toolbar: true,
       theme: 'default',
@@ -1446,43 +1729,43 @@ async function main() {
   };
   await installMock(page4, fixture4);
   await page4.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
-  await page4.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'cli-vault');
+  await page4.waitForFunction(() => document.getElementById('folder-name')?.textContent === 'cli-folder');
   await page4.waitForSelector('.tree-row.file[data-path="from-cli.md"]');
-  check('Initial CLI folder opens instead of last_vault', (await page4.textContent('#vault-name')) === 'cli-vault');
+  check('Initial CLI folder opens instead of last_folder', (await page4.textContent('#folder-name')) === 'cli-folder');
   check(
     'Frontend requests the initial folder from the backend',
     await page4.evaluate(() => window.__mock.calls.some((c) => c.cmd === 'take_initial_folder'))
   );
   await page4.waitForTimeout(450);
   check(
-    'CLI folder is remembered as last_vault',
-    (await page4.evaluate(() => window.__mock.settings.last_vault)) === '/mock/cli-vault'
+    'CLI folder is remembered as last_folder',
+    (await page4.evaluate(() => window.__mock.settings.last_folder)) === '/mock/cli-folder'
   );
   check('No uncaught page errors (CLI startup flow)', page4Errors.length === 0, page4Errors.join('\n'));
 
   // Opening a note, then re-opening the same folder via ytt keeps tabs alive.
   await page4.click('.tree-row.file[data-path="from-cli.md"]');
   await page4.waitForSelector('.tab.active');
-  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/cli-vault'));
+  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/cli-folder'));
   await page4.waitForTimeout(200);
   check(
-    'open-folder event for the current vault keeps tabs open',
+    'open-folder event for the current folder keeps tabs open',
     (await page4.$$('.tab')).length === 1 &&
       (await page4.textContent('.tab.active .tab-title')) === 'from-cli'
   );
 
   // Runtime open-folder event (forwarded from a second `ytt` invocation).
-  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/event-vault'));
-  await page4.waitForFunction(() => document.getElementById('vault-name')?.textContent === 'event-vault');
-  check('open-folder event switches the vault', (await page4.textContent('#vault-name')) === 'event-vault');
+  await page4.evaluate(() => window.__mock.emit('open-folder', '/mock/event-folder'));
+  await page4.waitForFunction(() => document.getElementById('folder-name')?.textContent === 'event-folder');
+  check('open-folder event switches the folder', (await page4.textContent('#folder-name')) === 'event-folder');
   check(
-    'open-folder event closes tabs from the previous vault',
+    'open-folder event closes tabs from the previous folder',
     (await page4.$$('.tab')).length === 0
   );
   await page4.waitForTimeout(450);
   check(
-    'Folder forwarded via event is remembered as last_vault',
-    (await page4.evaluate(() => window.__mock.settings.last_vault)) === '/mock/event-vault'
+    'Folder forwarded via event is remembered as last_folder',
+    (await page4.evaluate(() => window.__mock.settings.last_folder)) === '/mock/event-folder'
   );
 
   // CLI install result event surfaces as a toast.

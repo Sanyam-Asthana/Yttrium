@@ -7,7 +7,7 @@ what to know when changing the code. For the user-facing overview, see
 ## Stack overview
 
 - **Shell/backend:** Tauri 2 + Rust (`src-tauri/`)
-  - Native window/menu, filesystem commands with vault path validation, folder
+  - Native window/menu, filesystem commands with folder path validation, folder
     tree, file CRUD, settings, theme file management, graph scanning, folder
     picker (`rfd`), and opening URLs/files with the OS.
 - **Frontend:** Vanilla JavaScript + Vite (`src/`), built to `dist/` and served
@@ -124,7 +124,7 @@ size since it contains both architectures).
 
 - The static server in `tests/e2e.mjs` serves `dist/` on a random localhost port.
 - `tests/mock-tauri.js` injects `window.__TAURI__` via `page.addInitScript` before
-  app code runs. It implements an in-memory vault and an in-memory themes map
+  app code runs. It implements an in-memory folder and an in-memory themes map
   for every command; `files` is a map of relative path → text, `dirs` is a list
   of folder paths, `pdfBase64` supplies bytes for `.pdf` files, `themes` is an
   array of `{ id, name, css, builtin, defaultCss }` seeded by the test from
@@ -143,7 +143,10 @@ size since it contains both architectures).
   same line), external URL opening, same-document `#heading` links,
   cross-note `note.md#heading` links, GFM tables (`thead`/`tbody`, column
   alignment, bold/code cells, click-to-edit raw Markdown and re-render),
-  toolbar show/hide persistence, and image/PDF/theme rendering.
+  toolbar show/hide persistence, link cursor/tooltip, subfolder tree
+  indentation, draggable tabs, PDF selectable text, Single Page/Scrolling
+  modes, pinch zoom, per-tab PDF state restoration, and image/PDF/theme
+  rendering.
 - CLI coverage in `e2e.mjs`:
   - `sh -n` syntax checks for `scripts/ytt`/`scripts/install-cli.sh`;
     `ytt --help`, missing-folder and too-many-arguments errors; installs into a
@@ -151,9 +154,9 @@ size since it contains both architectures).
   - Fake `uname`/`open` (macOS branch) and fake `uname` + `YTTRIUM_BIN` (Linux
     branch) verify the launch command and `--open-folder <absolute path>` args.
   - Browser context with `initialFolder` verifies initial CLI folder beats
-    `last_vault`, that `take_initial_folder` is invoked, and that `last_vault`
-    is saved. Emitting `open-folder` events verifies same-vault tab preservation,
-    switching vaults, and `cli-install-result` toast.
+    `last_folder`, that `take_initial_folder` is invoked, and that `last_folder`
+    is saved. Emitting `open-folder` events verifies same-folder tab preservation,
+    switching folders, and `cli-install-result` toast.
 - `mock-tauri.js` now includes a simple event bus (`event.listen`) and a
   `take_initial_folder` handler (returns `fixture.initialFolder` once).
 - `tests/install-sh.test.mjs` (`node --test`, also run by `npm test`) spins up a
@@ -182,9 +185,9 @@ size since it contains both architectures).
 
 ## Backend (`src-tauri/src/lib.rs`)
 
-### Vault safety
+### Folder safety
 
-- `validate_root` ensures the vault path exists, is a directory, and
+- `validate_root` ensures the folder path exists, is a directory, and
   canonicalizes it.
 - `safe_join(root, rel)` rejects empty paths, NUL bytes, absolute paths, `..`,
   root/prefix components; every path-taking command uses it.
@@ -244,7 +247,7 @@ fields from `Default` so older `settings.json` files keep working):
 
 ```json
 {
-  "last_vault": "/path/to/vault",
+  "last_folder": "/path/to/folder",
   "vim_mode": true,
   "show_toolbar": true,
   "theme": "default",
@@ -254,7 +257,7 @@ fields from `Default` so older `settings.json` files keep working):
 }
 ```
 
-- `graph_folders: []` means the whole vault.
+- `graph_folders: []` means the whole folder.
 - `sidebar_width` is `null` unless the user dragged the resizer.
 - `show_toolbar` controls visibility of the markdown formatting toolbar (toggled
   from the sidebar footer button).
@@ -271,17 +274,17 @@ the fields above (`saveSettingsSoon`).
 
 ### Graph scanning
 
-- `WalkDir` over the vault skipping hidden names and symlinks; keeps `.md` and
+- `WalkDir` over the folder skipping hidden names and symlinks; keeps `.md` and
   `.markdown` (case-insensitive).
 - Folder filter: a file is included if any selected folder is empty (root ⇒ all)
   or the relative path starts with `folder/`. Selecting a folder implicitly
   includes its subfolders.
 - `collect_links` scans for `[[...]]` (no newlines or nested `[`), strips
   `|alias` and `#heading`, trims whitespace.
-- Node ids are vault-relative paths; display names strip `.md`/`.markdown`;
+- Node ids are folder-relative paths; display names strip `.md`/`.markdown`;
   `folder` is the dirname.
 - `resolve_link` order:
-  1. vault-root-relative (exact path; if last segment has no `.` extension, also
+  1. folder-root-relative (exact path; if last segment has no `.` extension, also
      try `.md` and `.markdown`)
   2. relative to the source note's directory
   3. unique basename match (case-insensitive)
@@ -300,7 +303,7 @@ the fields above (`saveSettingsSoon`).
 - `tauri.conf.json`: `withGlobalTauri: true` (frontend uses `window.__TAURI__`
   without `@tauri-apps/api` npm packages), `csp: null` (theme CSS and data URLs),
   `assetProtocol` enabled with scope `["**", "/**", "$HOME/**"]` so markdown
-  images can be loaded with `convertFileSrc` from any vault location. The
+  images can be loaded with `convertFileSrc` from any folder location. The
   `protocol-asset` Cargo feature is required for this to build.
 - Capability file `capabilities/default.json` grants `core:default` to the main
   window. Custom commands don't require extra permissions.
@@ -388,15 +391,15 @@ ytt [folder]  (scripts/ytt)
 ### Frontend (`app.js` / `tauri.js`)
 
 - `setupNativeEventListeners()` registers `listen('open-folder', …)` (calls
-  `openVault(folder)` and shows a toast) and `listen('cli-install-result', …)`
+  `openFolder(folder)` and shows a toast) and `listen('cli-install-result', …)`
   (toast with `payload.message`, error style when `ok === false`).
 - `init()` calls `invoke('take_initial_folder')` after setup; if a folder is
-  returned it is opened and overrides `settings.last_vault`; if that fails (or
-  returns null) the remembered vault/welcome screen is used as before.
-- `openVault(folder)` compares the normalized path with the current
-  `state.vaultPath` (`sameVaultPath`); reopening the same folder only refreshes
+  returned it is opened and overrides `settings.last_folder`; if that fails (or
+  returns null) the remembered folder/welcome screen is used as before.
+- `openFolder(folder)` compares the normalized path with the current
+  `state.folderPath` (`sameFolderPath`); reopening the same folder only refreshes
   the file tree and keeps tabs open, while a different folder saves/closes tabs
-  and switches vaults as usual. `settings.last_vault` is updated either way.
+  and switches folders as usual. `settings.last_folder` is updated either way.
 - `src/tauri.js`'s `listen(event, handler)` wraps
   `window.__TAURI__.event.listen` (previously unused) and returns its
   `Promise<UnlistenFn>`.
@@ -407,9 +410,9 @@ ytt [folder]  (scripts/ytt)
 
 Holds the single mutable `state` object and all UI orchestration:
 
-- **State:** `settings` (defaults: `last_vault: null`, `vim_mode: true`,
+- **State:** `settings` (defaults: `last_folder: null`, `vim_mode: true`,
   `show_toolbar: true`, `theme: 'default'`, `zoom: 1`, `graph_folders: []`,
-  `sidebar_width: null`), `vaultPath`, `tree`, file/folder indexes
+  `sidebar_width: null`), `folderPath`, `tree`, file/folder indexes
   (`filePaths`, `folders`, `fileMapLower`, `folderSet`), `tabs`,
   `activeTabId`, `sidebarView` (`files` | `graph`), collapsed folders,
   `selectedFolder`, `themes` (array of `{ id, name, css, builtin }` from
@@ -417,17 +420,29 @@ Holds the single mutable `state` object and all UI orchestration:
   `editor`, `pdfViewer`, `vimModeLabel`.
 - **Tab records:** `{ id, path, kind: 'md' | 'pdf', title, content,
   savedContent, dirty, state (CM EditorState), stateVim, selection, scrollTop,
-  saveTimer, saving, pendingSave }`. The active tab's state lives in the
-  CodeMirror view; switching away calls `editor.saveTabState(tab)` (stores
+  pdfState, saveTimer, saving, pendingSave }`. The active tab's state lives in
+  the CodeMirror view; switching away calls `editor.saveTabState(tab)` (stores
   `view.state`, selection and scroll). Switching back calls `editor.showTab(tab)`.
+  For PDFs, `PdfViewer` continuously reports `{ mode, pageNum, scale, fitWidth,
+  scrollTop, scrollLeft }` through `onStateChange` into `tab.pdfState`; before
+  switching/covering/closing a PDF tab `flushState()` is called, and
+  `showPdfTab` passes `tab.pdfState` back to `PdfViewer.show()` so each PDF tab
+  restores its page, view mode, zoom and scroll position independently.
+- **Tab dragging:** `installTabDragging()` installs a delegated pointerdown
+  listener on `#tabs`; movement past 6px starts a drag, live-reorders
+  `state.tabs` based on pointer position relative to tab midpoints, adds
+  `.dragging`/`body.tab-dragging`, and suppresses the click that follows the
+  drag. A plain pointerdown without movement still activates the tab normally.
 - **Autosave:** `onEditorDocChanged` updates `tab.content` from the editor,
   computes dirty, marks the tab dot, and schedules `saveTab` after 600 ms.
   `saveTab` writes via `write_file`, handles races with `saving/pendingSave`, and
   reschedules if the document changed mid-write. `saveAllTabs` runs on window
-  blur / visibility hidden / vault switch. Closing a dirty tab awaits save unless
+  blur / visibility hidden / folder switch. Closing a dirty tab awaits save unless
   `skipSave` (delete) or file is PDF.
-- **Explorer:** `renderTree` builds rows recursively from `state.tree` (depth CSS
-  var for indentation); click toggles folders or opens files; context menu items
+- **Explorer:** `renderTree` builds rows recursively from `state.tree`, setting
+  each row's `paddingLeft` from its depth (`6 + depth * 14` px, mirrored for
+  graph-scope rows) so subfolder contents are visibly indented; click toggles
+  folders or opens files; context menu items
   call create/rename/delete/copy helpers. Non-md, non-pdf files are sent to
   `open_in_default_app` and never produce tabs.
 - **File operations:** `createNoteIn`, `createFolderIn`, `renamePathInteractive`
@@ -444,14 +459,14 @@ Holds the single mutable `state` object and all UI orchestration:
   note's folder.
 - **Links/images:** `handleOpenLink` handles external URLs via `open_url`, and
   local relative paths via the file index. `resolveImage` maps relative image
-  paths to `convertFileSrc(vaultRoot + path)` (absolute URLs/data URLs pass
+  paths to `convertFileSrc(folderRoot + path)` (absolute URLs/data URLs pass
   through).
 - **Tabs & views:** `openFile` deduplicates by path, `activateTab` saves the
   previous tab state, toggles views and focuses; `syncMainVisibility` shows
   editor / PDF / graph / empty state and closes the PDF viewer when hidden.
   `setSidebarView('graph')` saves the editor state, refreshes scope UI and scans
   the graph; switching back shows the active tab. `renderEmptyState` produces
-  the first-run welcome or “No note open” panel depending on `vaultPath`.
+  the first-run welcome or “No note open” panel depending on `folderPath`.
 - **Graph scope:** `refreshGraphScopeUI` renders the whole-folder checkbox and
   folder checkbox list with indentation; implied subfolders are checked+disabled
   when a parent is selected. Changes update
@@ -501,7 +516,7 @@ Holds the single mutable `state` object and all UI orchestration:
   `Enter` handling lives in the window keydown listener.
 - **Shortcuts (window bubble listener, skips `defaultPrevented`):** uses
   `isPrimaryMod(e)` from `src/platform.js` (Meta on macOS, Ctrl on Linux/Windows).
-  `Mod+S` save, `Mod+O` pick/open vault, `Mod+N` new note, `Mod+W` close tab.
+  `Mod+S` save, `Mod+O` pick/open folder, `Mod+N` new note, `Mod+W` close tab.
   Zoom shortcuts run before the modal-open check so they work everywhere:
   `Mod` + `+`/`=` zoom in, `Mod` + `-`/`_` zoom out, `Mod` + `0` reset.
   CodeMirror handles `Mod-b/i/e/k`, search `Mod-f`, and undo/redo (its `Mod-`
@@ -726,16 +741,38 @@ space/`x` char between brackets with the toggled value using a normal transactio
   `import('pdfjs-dist/build/pdf.worker.min.mjs?url')`, setting
   `GlobalWorkerOptions.workerSrc`. This creates separate Vite chunks loaded only
   when a PDF is opened.
-- `show(tab, bytesPromise)` avoids reloading the same tab, builds the toolbar
-  (prev/next + page label, zoom −/+, Fit width, filename, Open externally), then
-  awaits bytes (`read_file_bytes` → ArrayBuffer) and `getDocument({data})`.
-  Loading/render tokens prevent stale async work; `close()` destroys the doc,
-  cancels tasks, disconnects the resize observer and clears the host.
-- `renderPage()` cancels the previous render task, computes fit-width scale from
-  the wrap width (or uses manual zoom), sizes the canvas at devicePixelRatio,
-  fills white, calls `page.render({canvasContext, canvas, viewport, transform})`.
-- A debounced `ResizeObserver` re-renders fit-width pages on container resize.
-- Errors show in `.pdf-status`; canvas hidden.
+- `show(tab, bytesPromise, initialState)` avoids reloading the same tab, reads
+  `initialState` (`{ mode, pageNum, scale, fitWidth, scrollTop, scrollLeft }`)
+  supplied from `tab.pdfState`, builds the toolbar (prev/next + page label,
+  zoom −/percentage/+, Fit width, **Single Page** / **Scrolling** toggle,
+  filename, Open externally), awaits bytes (`read_file_bytes` → ArrayBuffer)
+  and `getDocument({data})`. Loading/render tokens prevent stale async work.
+- **Modes:** `mode = 'single'` renders one `.pdf-page` for `pageNum`;
+  `mode = 'scroll'` renders every page in `.pdf-pages` in a vertical stack.
+  `setMode()` cancels stale work and preserves the current page; prev/next
+  scroll to the page in scrolling mode or re-render in single mode. A scroll
+  listener uses `requestAnimationFrame` to derive the visible page from page
+  bounding rects and update the page label.
+- **Selectable text:** every page creates a `.pdf-page` wrapper containing a
+  DPR-scaled `<canvas class="pdf-canvas">` plus a transparent
+  `<div class="textLayer">` populated with `new pdfjs.TextLayer({ textContentSource:
+  page.getTextContent(), container, viewport })`. The CSS in `styles.css`
+  mirrors PDF.js's minimal `.textLayer` rules (`--total-scale-factor`,
+  `--min-font-size`, `--font-height`, `--scale-x`, `--rotate`, positioned
+  transparent spans with `user-select: text`) so mouse drags select real PDF
+  text aligned over the canvas.
+- **Zoom:** toolbar ± sets manual scale; `Fit width` calculates scale from the
+  wrap width (max page width in scrolling mode). Pinch gestures are handled by
+  `wheel` with `ctrlKey` (trackpad/mouse pinch), Safari-style
+  `gesturestart`/`gesturechange`/`gestureend`, and two-pointer touch pinch;
+  scale is clamped to 0.2–5× and re-renders are debounced while preserving
+  scroll.
+- **State:** `getState()` / `emitState()` / `flushState()` report mode, page,
+  scale, fit width and scroll offsets through `onStateChange(tabId, state)`.
+  `close()` flushes state, destroys the document, cancels all render/text-layer
+  tasks, disconnects the observer and clears the host.
+- A debounced `ResizeObserver` re-renders fit-width pages on container resize;
+  errors show in `.pdf-status` and hide the pages.
 
 ### `src/tauri.js`
 
@@ -968,7 +1005,7 @@ Bash installer for Linux and macOS (Windows unsupported). Typical flow:
   `.cm-table-link` and `[data-wikilink-target]` elements; never reintroduce
   line-level regex or `posAtCoords` matching, which caused clicks anywhere on a
   line (especially at line start/end) to open links. Plain clicks must fall
-  through to CodeMirror. `handleOpenLink` resolves external URLs, vault-relative
+  through to CodeMirror. `handleOpenLink` resolves external URLs, folder-relative
   file paths, and `#section` anchors (`scrollToAnchor`) for same-document and
   `note.md#section` links. `Table` block decorations must live in a
   `StateField` (ViewPlugin block decorations throw at runtime).

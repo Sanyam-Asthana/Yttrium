@@ -107,7 +107,7 @@ pub struct ThemeFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub last_vault: Option<String>,
+    pub last_folder: Option<String>,
     pub vim_mode: bool,
     /// Whether the markdown formatting toolbar is visible.
     pub show_toolbar: bool,
@@ -115,7 +115,7 @@ pub struct Settings {
     pub theme: String,
     /// Interface zoom factor (1.0 = 100%).
     pub zoom: f64,
-    /// Empty vector means the whole vault (including all subfolders).
+    /// Empty vector means the whole folder (including all subfolders).
     pub graph_folders: Vec<String>,
     pub sidebar_width: Option<u32>,
 }
@@ -123,7 +123,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            last_vault: None,
+            last_folder: None,
             vim_mode: true,
             show_toolbar: true,
             theme: "default".to_string(),
@@ -372,8 +372,8 @@ fn validate_root(root: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("Invalid folder: {e}"))
 }
 
-/// Join a vault-relative path onto the vault root, rejecting anything that
-/// could escape the vault (absolute paths, `..`, prefixes, NUL bytes).
+/// Join a folder-relative path onto the folder root, rejecting anything that
+/// could escape the folder (absolute paths, `..`, prefixes, NUL bytes).
 fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty() {
         return Err("Path cannot be empty".into());
@@ -812,7 +812,7 @@ fn resolve_link(
         candidates.push(format!("{normalized}.markdown"));
     }
 
-    // 1. Relative to the vault root.
+    // 1. Relative to the folder root.
     for candidate in &candidates {
         if ids.contains(candidate) {
             return Some(candidate.clone());
@@ -866,7 +866,7 @@ fn folder_selected(rel: &str, folders: &[String]) -> bool {
     for folder in folders {
         let f = folder.trim_matches('/').to_lowercase();
         if f.is_empty() {
-            return true; // root selection means the whole vault
+            return true; // root selection means the whole folder
         }
         let lower = rel.to_lowercase();
         if lower.starts_with(&(f + "/")) {
