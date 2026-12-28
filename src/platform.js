@@ -14,6 +14,14 @@ export function isPrimaryMod(event) {
   return IS_MAC ? event.metaKey : event.ctrlKey;
 }
 
+// Links open with Ctrl+click everywhere (and also Cmd+click on macOS, matching
+// the platform convention and earlier Yttrium behavior).
+export function isLinkOpenModifier(event) {
+  return event.ctrlKey || (IS_MAC && event.metaKey);
+}
+
+export const LINK_FOLLOW_TIP = IS_MAC ? 'Cmd+Click to follow' : 'Ctrl+Click to follow';
+
 export function modClickLabel() {
   return IS_MAC ? '⌘-click' : 'Ctrl-click';
 }

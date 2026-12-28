@@ -557,17 +557,26 @@ USE_SUDO=0
 if [ "$MODE" = "user" ]; then
   APP_DEST="$HOME/Applications/Yttrium.app"
   CLI_DIR="$HOME/.local/bin"
-elif [ "$(id -u)" = "0" ] || { [ -w /Applications ] && [ -w /usr/local/bin ]; }; then
+elif [ "$(id -u)" = "0" ]; then
   APP_DEST="/Applications/Yttrium.app"
   CLI_DIR="/usr/local/bin"
-elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
-  USE_SUDO=1
+elif [ -w /Applications ] && [ -w /usr/local/bin ]; then
   APP_DEST="/Applications/Yttrium.app"
   CLI_DIR="/usr/local/bin"
 else
-  echo "Note: /Applications is not writable; installing for your user instead." >&2
-  APP_DEST="$HOME/Applications/Yttrium.app"
-  CLI_DIR="$HOME/.local/bin"
+  # Prefer a normal system install via sudo. Note that with `curl ... | sh`,
+  # stdin is the script pipe and not a TTY, so check for a controlling terminal
+  # instead of testing [ -t 0 ]; sudo itself prompts on /dev/tty.
+  if command -v sudo >/dev/null 2>&1 && [ -r /dev/tty ] && [ -w /dev/tty ] && sudo -v; then
+    USE_SUDO=1
+    APP_DEST="/Applications/Yttrium.app"
+    CLI_DIR="/usr/local/bin"
+  else
+    echo "Note: could not get administrator privileges (or /Applications is not writable); installing for your user in ~/Applications instead." >&2
+    echo "      Run 'sudo sh install.sh' or './install.sh --user' if you want a different location." >&2
+    APP_DEST="$HOME/Applications/Yttrium.app"
+    CLI_DIR="$HOME/.local/bin"
+  fi
 fi
 
 if [ "$USE_SUDO" = 1 ]; then

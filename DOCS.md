@@ -54,7 +54,7 @@ src/                       frontend modules (loaded from src/main.js)
   live-preview.js          live-preview decorations/widgets + task toggle
   graph.js                 canvas graph view (physics, camera, interactions)
   pdf-viewer.js            lazy PDF.js canvas viewer
-  platform.js              IS_MAC / MOD_LABEL / MOD_COMBO / isPrimaryMod / modClick helpers
+  platform.js              IS_MAC / MOD_LABEL / MOD_COMBO / isPrimaryMod / isLinkOpenModifier / modClick helpers
   styles.css               base UI styling + fallback CSS variables
   tauri.js                 thin bridge to window.__TAURI__ (invoke/convertFileSrc)
 src-tauri/
@@ -140,7 +140,10 @@ size since it contains both architectures).
   zoom), Ctrl-only wikilink opening, and Ctrl+W close-tab handling.
 - Other checks cover interface zoom persistence, plain-click vs Cmd/Ctrl-click
   behavior for wikilinks and markdown links (including clicking elsewhere on the
-  same line), toolbar show/hide persistence, and image/PDF/theme rendering.
+  same line), external URL opening, same-document `#heading` links,
+  cross-note `note.md#heading` links, GFM tables (`thead`/`tbody`, column
+  alignment, bold/code cells, click-to-edit raw Markdown and re-render),
+  toolbar show/hide persistence, and image/PDF/theme rendering.
 - CLI coverage in `e2e.mjs`:
   - `sh -n` syntax checks for `scripts/ytt`/`scripts/install-cli.sh`;
     `ytt --help`, missing-folder and too-many-arguments errors; installs into a
@@ -552,17 +555,28 @@ Owns the single `EditorView` mounted in `#editor-host` and swaps
   `FencedCode` node's fence lines; `insertHorizontalRule`; `insertLinkCommand`;
   `clearHeading`.
 - **DOM event handlers (capture phase on `view.dom`):**
-  - `mousedown` on `[data-wikilink-target]` (chip widget or active-line
-    `cm-wikilink` mark): if `isPrimaryMod(e)` (⌘ on macOS, Ctrl on Linux),
-    prevent default, stop propagation and call `onOpenWikilink(target)`. Plain
-    clicks fall through to CodeMirror so the caret moves to the line and the raw
-    Markdown is revealed for editing. Handling on mousedown avoids CodeMirror
-    replacing the chip before `click` fires.
-  - `mousedown` on `.cm-link`: same rule — `isPrimaryMod(e)` opens
+  - `mousedown` on `.cm-table-resize-handle`: return immediately so the
+    handle's own mousedown listener can drag table column/row borders without
+    switching the table to raw Markdown.
+  - `mousedown` on `.cm-table-link` (links inside rendered tables): with the
+    link modifier, prevent default, stop propagation and call `onOpenLink(href)`;
+    otherwise let CodeMirror/table handling switch the table to raw Markdown.
+  - `mousedown` on `[data-wikilink-target]` (chip widget, active-line
+    `cm-wikilink` mark, or wikilink label inside a rendered table): if
+    `isLinkOpenModifier(e)` (Ctrl everywhere, plus ⌘ on macOS), prevent default,
+    stop propagation and call `onOpenWikilink(target)`. Plain clicks fall
+    through to CodeMirror/table handling so the caret moves to the line or the
+    table reveals raw Markdown for editing. Handling on mousedown avoids
+    CodeMirror replacing the chip before `click` fires.
+  - `mousedown` on `.cm-link`: same rule — `isLinkOpenModifier(e)` opens
     `dataset.href`; plain clicks just edit. Only the label text is wrapped in
     `.cm-link`, so there is no line-wide regex/position fallback anymore; clicking
     elsewhere on a line with a link can never open it. (An earlier
     `posAtCoords` + line regex could match when clicking at line start/end.)
+  - `mousedown` on `.cm-table-widget`: prevent default, resolve its document
+    position with `posAtDOM`, move the caret to the table's first source line
+    (and focus), which makes the state field drop the block widget and show raw
+    Markdown for editing.
   - `mousedown` on `.cm-task-checkbox`: prevent default, `view.posAtDOM`,
     `toggleTaskAt` (plain click is intended for checkboxes).
   - `click`: only guards checkbox clicks so the widget does not toggle twice.
@@ -570,13 +584,18 @@ Owns the single `EditorView` mounted in `#editor-host` and swaps
   `setContent`, `focus`, `refreshPreview`, `insertText`, `insertLink`,
   `insertWikilink`, `runCommand(name)` (bold, italic, strike, inlineCode,
   codeBlock, hr, h1–h3, paragraph, bullet, ordered, task, quote),
-  `getCursorInfo` (line/col/selection/word count), `countWords`.
+  `getCursorInfo` (line/col/selection/word count), `countWords`,
+  `scrollToAnchor(rawAnchor)` (slugifies headings — GitHub-style lowercase
+  dashes, with duplicate `-1`, `-2` suffixes — moves the caret there and scrolls
+  it into view; also matches literal heading text case-insensitively).
 
 ### `src/live-preview.js`
 
 Exports `livePreview(callbacks)`, `refreshPreviewEffect`, `toggleTaskAt`,
-`IMAGE_RE`, `WIKI_RE`. Rebuilds all decorations from scratch on doc change,
-selection change, viewport change, or a `refreshPreviewEffect` dispatch.
+`IMAGE_RE`, `WIKI_RE`. Returns a `ViewPlugin` plus a `StateField`
+(`tableField`) because CodeMirror only allows block decorations from state
+fields, not view plugins. Both rebuild on doc change, selection change,
+viewport change (plugin), or a `refreshPreviewEffect` dispatch.
 
 `buildDecorations(view, callbacks)`:
 
@@ -595,7 +614,7 @@ selection change, viewport change, or a `refreshPreviewEffect` dispatch.
    | `EmphasisMark`, `StrikethroughMark`, `CodeMark`, `LinkMark` (not in fence/image) | hidden inactive / dimmed active |
    | `QuoteMark` | hidden inactive / dimmed active |
    | `URL`, `LinkTitle` (not Image/Autolink) | hidden inactive / dimmed active; autolink URL kept visible |
-   | `Autolink` | `cm-link` mark over the node with `data-href` and platform-specific `title` attributes |
+   | `Autolink` | `cm-link` mark over the node with `data-href` and platform-specific `title` (`Cmd+Click to follow` on macOS, `Ctrl+Click to follow` elsewhere) |
    | `Link` (not `[[…]]`) | `cm-link` mark only over the label text between `[` and `]` with `data-href`/`title`; marks/URL still hidden inactive, dimmed active; wikilink-shaped `Link` nodes skipped so regex handling wins |
    | `Image` | inactive: replace with `ImageWidget` (resolve relative via `callbacks.resolveImage`, data/http passed through); active: `cm-image-source`; children skipped |
    | `ListMark` | ordered: `cm-list-number`; bullet inactive: replace with `•` `TextWidget`; active: dimmed; on task lines: hidden plus following space |
@@ -603,25 +622,48 @@ selection change, viewport change, or a `refreshPreviewEffect` dispatch.
    | `Blockquote` | `cm-quote-line` on each line; children still visited for `QuoteMark` |
    | `FencedCode` | `cm-code-line` on all lines; fence lines get `cm-code-fence`; inactive fence lines get `cm-code-fence-collapsed` + text replaced with empty (CSS collapses height); children skipped |
    | `CodeBlock` | `cm-code-line` lines; children skipped |
-   | `Table` | `cm-table-line` (raw monospace styling, no cell WYSIWYG); children skipped |
+   | `Table` | handled by `tableField` (see below); children skipped |
    | `HorizontalRule` | `cm-hr-line`; inactive replaced with `HrWidget`; active dimmed |
 
 5. Wikilink pass (outside syntax tree): for each regex match in visible lines,
    resolve existence via `callbacks.resolveWikilink`. Inactive lines become a
    `WikiLinkWidget` chip (`span.cm-wikilink-chip[data-wikilink-target]`, `.missing`
    when unresolved, alias or filename minus `.md` as label, title
-   “⌘-click/Ctrl-click to open …”); active lines get a `cm-wikilink` mark over
+   the platform-specific follow tooltip); active lines get a `cm-wikilink` mark over
    the raw `[[…]]` text **with `data-wikilink-target` and the same title**, so
    the click handler can identify the exact link element on both active and
    inactive lines.
 
 Decorations are combined with `Decoration.set(decos, true)` (sorting handled by
 CodeMirror). Widgets: `TextWidget`, `WikiLinkWidget`, `CheckboxWidget`,
-`HrWidget`, `ImageWidget` (error state shows “Image not found”). `eq` methods
-allow reuse. `ignoreEvent` returns `false` on text/wikilink/image widgets so
-plain clicks move the cursor onto that line and reveal raw Markdown; checkbox
-clicks and Cmd/Ctrl-clicks on links are intercepted in capture-phase mousedown
-handlers in `cm-editor.js`.
+`HrWidget`, `ImageWidget` (error state shows “Image not found”), `TableWidget`.
+`eq` methods allow reuse. `ignoreEvent` returns `false` on text/wikilink/image/
+table widgets so plain clicks move the cursor onto that line and reveal raw
+Markdown; checkbox clicks and Cmd/Ctrl-clicks on links are intercepted in
+capture-phase mousedown handlers in `cm-editor.js`.
+
+`tableField` scans `Table` nodes with `ensureSyntaxTree`. If any table line is
+active (cursor/selection), the lines get `cm-table-line` and stay raw Markdown.
+Otherwise a `TableWidget` block `Decoration.replace` covers the full table
+(including its trailing newline) and renders `<table>` HTML: GFM header/body
+rows, `:---`/`:---:`/`---:` column alignment via `data-align`, and inline cell
+formatting (bold, italic, strikethrough, code, markdown links as
+`.cm-table-link[data-href]`, wikilinks as `.cm-wikilink[data-wikilink-target]`
+labels). Clicking a rendered table moves the caret to its first line to edit
+the source. The widget wraps the table in `.cm-table-frame` with absolutely
+positioned `.cm-table-resize-handle` elements on every column edge/border
+(`.cm-table-resize-v`, boundaries `0..columnCount`) and row edge/border
+(`.cm-table-resize-row`, boundaries `0..rowCount`). Dragging reads the current
+cell sizes, switches the table to `table-layout: fixed`, applies explicit
+`<col>` widths / row heights (min 48px column, 26px row), updates table width
+and frame width, and saves `{widths, heights}` in the in-memory `tableSizes`
+map keyed by raw Markdown so sizes survive widget teardown/re-render (markdown
+itself stores no dimensions). All link elements (`.cm-link`,
+`.cm-wikilink*`, `.cm-table-link`) use `cursor: pointer` and the
+platform-specific follow title tooltip. Handle layout and drag deltas divide
+`getBoundingClientRect()` coordinates by the CSS interface-zoom scale (using
+`frame.offsetWidth`/`offsetHeight`) so borders stay aligned and track the
+pointer at non-100% zoom.
 
 `toggleTaskAt(view, pos)` finds the task marker on the line and replaces the
 space/`x` char between brackets with the toggled value using a normal transaction
@@ -715,9 +757,14 @@ Tiny platform-detection module (imported by `app.js`, `cm-editor.js`,
 - `MOD_LABEL` (`⌘` / `Ctrl`) and `MOD_COMBO` (`⌘` / `Ctrl+`, for tooltips like
   `Ctrl+O`).
 - `isPrimaryMod(event)` — Meta on macOS, Ctrl on Linux/Windows. Used for
-  app shortcuts, zoom, and Cmd/Ctrl-click link opening.
-- `modClickLabel()` / `modClickTitle(action)` — tooltip text (`⌘-click` vs
-  `Ctrl-click`).
+  app shortcuts and zoom.
+- `isLinkOpenModifier(event)` — Ctrl everywhere, plus Meta on macOS. Used for
+  Cmd/Ctrl-click link opening (Ctrl+click also works on macOS).
+- `LINK_FOLLOW_TIP` — OS-specific follow tooltip (`Cmd+Click to follow` on
+  macOS, `Ctrl+Click to follow` elsewhere) used as the title on every clickable
+  link element.
+- `modClickLabel()` / `modClickTitle(action)` — legacy platform-specific
+  click-hint helpers (`⌘-click` vs `Ctrl-click`).
 
 Tests override `navigator.platform`/`userAgent` to exercise the Linux path.
 
@@ -917,10 +964,14 @@ Bash installer for Linux and macOS (Windows unsupported). Typical flow:
   automatically (use `:e` in vim or reopen the tab). Autosave could overwrite
   concurrent external edits.
 - **Links require a platform-modifier click on the link text only:** use
-  `isPrimaryMod` (⌘ on macOS, Ctrl on Linux/Windows) and the `.cm-link` /
-  `[data-wikilink-target]` elements; never reintroduce line-level regex or
-  `posAtCoords` matching, which caused clicks anywhere on a line (especially at
-  line start/end) to open links. Plain clicks must fall through to CodeMirror.
+  `isLinkOpenModifier` (Ctrl everywhere, plus ⌘ on macOS) for `.cm-link`,
+  `.cm-table-link` and `[data-wikilink-target]` elements; never reintroduce
+  line-level regex or `posAtCoords` matching, which caused clicks anywhere on a
+  line (especially at line start/end) to open links. Plain clicks must fall
+  through to CodeMirror. `handleOpenLink` resolves external URLs, vault-relative
+  file paths, and `#section` anchors (`scrollToAnchor`) for same-document and
+  `note.md#section` links. `Table` block decorations must live in a
+  `StateField` (ViewPlugin block decorations throw at runtime).
 - **Zoom** is CSS `zoom` on `document.body` (not Tauri's webview zoom API), so it
   works identically in Chromium tests and WKWebView/WebKitGTK. Keep `#app` at
   100% width/height rather than `100vw/100vh` or zooming causes overflow. Zoom

@@ -1546,10 +1546,16 @@ async function handleOpenWikilink(rawTarget) {
   if (!state.vaultPath) return;
   const target = String(rawTarget || '').trim();
   if (!target) return;
+  const hashIdx = target.indexOf('#');
+  const anchor = hashIdx === -1 ? '' : target.slice(hashIdx + 1).trim();
   const fromPath = currentNotePath();
   const info = resolveWikilink(target, fromPath);
   if (info.exists) {
-    await openFile(info.path);
+    const tab = await openFile(info.path);
+    if (anchor && tab && tab.kind === 'md') {
+      const found = state.editor.scrollToAnchor(anchor);
+      if (!found) toast(`Section not found: #${anchor}`, 'info', 2200);
+    }
     return;
   }
   const pathPart = target.split('|')[0].split('#')[0].trim().replace(/\\/g, '/');
@@ -1596,10 +1602,26 @@ async function handleOpenLink(rawHref) {
     toast(`Unsupported link: ${href}`, 'error');
     return;
   }
-  const withoutAnchor = href.split('#')[0];
-  if (!withoutAnchor) return;
-  let decoded = withoutAnchor;
-  try { decoded = decodeURI(withoutAnchor); } catch (_) { /* ignore */ }
+  const hashIdx = href.indexOf('#');
+  const pathPart = hashIdx === -1 ? href : href.slice(0, hashIdx);
+  let anchor = hashIdx === -1 ? '' : href.slice(hashIdx + 1);
+  try {
+    anchor = decodeURIComponent(anchor);
+  } catch (_) { /* keep raw anchor */ }
+
+  // Same-document anchor link: `[text](#some-heading)`.
+  if (!pathPart) {
+    if (!anchor) return;
+    const tab = activeTab();
+    if (tab && tab.kind === 'md') {
+      const found = state.editor.scrollToAnchor(anchor);
+      if (!found) toast(`Section not found: #${anchor}`, 'info', 2200);
+    }
+    return;
+  }
+
+  let decoded = pathPart;
+  try { decoded = decodeURI(pathPart); } catch (_) { /* ignore */ }
   const fromDir = dirname(currentNotePath() || '');
   let rel;
   if (decoded.startsWith('/')) rel = normalizeRel(decoded.replace(/^\/+/, ''));
@@ -1610,7 +1632,11 @@ async function handleOpenLink(rawHref) {
     toast(`File not found: ${rel}`, 'error');
     return;
   }
-  await openFile(actual);
+  const tab = await openFile(actual);
+  if (anchor && tab && tab.kind === 'md') {
+    const found = state.editor.scrollToAnchor(anchor);
+    if (!found) toast(`Section not found: #${anchor}`, 'info', 2200);
+  }
 }
 
 async function requestLinkInsert() {

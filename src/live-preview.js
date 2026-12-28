@@ -4,9 +4,9 @@
 // cursor shows raw Markdown so it stays comfortably editable.
 
 import { ViewPlugin, Decoration, WidgetType, EditorView } from '@codemirror/view';
-import { syntaxTree } from '@codemirror/language';
-import { StateEffect } from '@codemirror/state';
-import { modClickTitle } from './platform.js';
+import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
+import { StateEffect, StateField } from '@codemirror/state';
+import { LINK_FOLLOW_TIP } from './platform.js';
 
 export const refreshPreviewEffect = StateEffect.define();
 
@@ -44,9 +44,7 @@ class WikiLinkWidget extends WidgetType {
     const span = document.createElement('span');
     span.className = `cm-wikilink-chip${this.exists ? '' : ' missing'}`;
     span.dataset.wikilinkTarget = this.target;
-    span.title = this.exists
-      ? modClickTitle(`open ${this.target}`)
-      : `Not found: ${this.target}`;
+    span.title = LINK_FOLLOW_TIP;
     span.textContent = this.display;
     return span;
   }
@@ -119,6 +117,369 @@ class ImageWidget extends WidgetType {
       wrap.textContent = `Image not found: ${this.alt || this.raw}`;
     });
     wrap.appendChild(img);
+    return wrap;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function splitTableRow(line) {
+  let s = String(line || '').trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseMarkdownTable(raw) {
+  const lines = String(raw || '').split('\n');
+  if (lines.length < 2) return null;
+  if (!lines[1].includes('|') && !/^\s*\|?\s*:?-+/.test(lines[1])) return null;
+  const header = splitTableRow(lines[0]);
+  const delimiters = splitTableRow(lines[1]);
+  if (!delimiters.length || !delimiters.every((d) => /^:?-{1,}:?$/.test(d.trim()))) return null;
+  const aligns = delimiters.map((d) => {
+    const t = d.trim();
+    const left = t.startsWith(':');
+    const right = t.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return '';
+  });
+  const rows = lines.slice(2).filter((l) => l.trim()).map(splitTableRow);
+  return { header, aligns, rows };
+}
+
+function renderCellHtml(text) {
+  let s = escapeHtml(String(text || ''));
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\[\[([^\[\]]+)\]\]/g, (_, inner) => {
+    const pipe = inner.indexOf('|');
+    const targetRaw = pipe === -1 ? inner : inner.slice(0, pipe);
+    const alias = pipe === -1 ? null : inner.slice(pipe + 1);
+    const target = targetRaw.trim();
+    const label = (alias || target.replace(/\.(md|markdown)$/i, '')).trim();
+    return `<span class="cm-wikilink" data-wikilink-target="${target}" title="${LINK_FOLLOW_TIP}">${label}</span>`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const safe = /^\s*javascript:/i.test(url) ? '#' : url;
+    return `<a href="#" class="cm-table-link" data-href="${safe}" title="${LINK_FOLLOW_TIP}">${label}</a>`;
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  s = s.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+  s = s.replace(/(^|[^_])_([^_]+)_/g, '$1<em>$2</em>');
+  return s;
+}
+
+const TABLE_MIN_COL_WIDTH = 48;
+const TABLE_MIN_ROW_HEIGHT = 26;
+// In-memory per-table sizing (markdown tables don't encode widths/heights).
+// Keyed by raw Markdown so the size survives widget teardown and re-renders.
+const tableSizes = new Map();
+
+class TableWidget extends WidgetType {
+  constructor(raw) {
+    super();
+    this.raw = raw;
+  }
+  eq(other) {
+    return other.raw === this.raw;
+  }
+  toDOM() {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-table-widget';
+    const data = parseMarkdownTable(this.raw);
+    if (!data) {
+      wrap.textContent = this.raw;
+      return wrap;
+    }
+    const frame = document.createElement('div');
+    frame.className = 'cm-table-frame';
+    const table = document.createElement('table');
+    const cols = [];
+    const colgroup = document.createElement('colgroup');
+    for (let i = 0; i < data.header.length; i++) {
+      const col = document.createElement('col');
+      colgroup.appendChild(col);
+      cols.push(col);
+    }
+    table.appendChild(colgroup);
+
+    const rowEls = [];
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    data.header.forEach((cell, idx) => {
+      const th = document.createElement('th');
+      const align = data.aligns[idx] || '';
+      if (align) th.setAttribute('data-align', align);
+      th.innerHTML = renderCellHtml(cell) || '&nbsp;';
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    rowEls.push(headRow);
+
+    if (data.rows.length) {
+      const tbody = document.createElement('tbody');
+      data.rows.forEach((row) => {
+        const tr = document.createElement('tr');
+        for (let idx = 0; idx < data.header.length; idx++) {
+          const td = document.createElement('td');
+          const align = data.aligns[idx] || '';
+          if (align) td.setAttribute('data-align', align);
+          td.innerHTML = renderCellHtml(row[idx] || '') || '&nbsp;';
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        rowEls.push(tr);
+      });
+      table.appendChild(tbody);
+    }
+
+    const applyStoredSizes = () => {
+      const stored = tableSizes.get(this.raw);
+      if (!stored) return;
+      if (stored.widths && stored.widths.length === cols.length) {
+        table.style.tableLayout = 'fixed';
+        let total = 0;
+        cols.forEach((col, i) => {
+          const width = Math.max(TABLE_MIN_COL_WIDTH, Number(stored.widths[i]) || 0);
+          col.style.width = `${width}px`;
+          total += width;
+        });
+        if (total > 0) {
+          table.style.width = `${total}px`;
+          frame.style.width = `${total}px`;
+        }
+      }
+      if (stored.heights) {
+        rowEls.forEach((row, i) => {
+          const height = Number(stored.heights[i]);
+          if (height > 0) {
+            row.style.height = `${Math.max(TABLE_MIN_ROW_HEIGHT, height)}px`;
+          }
+        });
+      }
+    };
+    applyStoredSizes();
+    frame.appendChild(table);
+
+    const vHandles = [];
+    for (let i = 0; i <= cols.length; i++) {
+      const handle = document.createElement('div');
+      handle.className = 'cm-table-resize-handle cm-table-resize-v';
+      handle.dataset.axis = 'col';
+      handle.dataset.boundary = String(i);
+      handle.setAttribute('aria-hidden', 'true');
+      frame.appendChild(handle);
+      vHandles.push(handle);
+    }
+    const hHandles = [];
+    for (let i = 0; i <= rowEls.length; i++) {
+      const handle = document.createElement('div');
+      handle.className = 'cm-table-resize-handle cm-table-resize-row';
+      handle.dataset.axis = 'row';
+      handle.dataset.boundary = String(i);
+      handle.setAttribute('aria-hidden', 'true');
+      frame.appendChild(handle);
+      hHandles.push(handle);
+    }
+    wrap.appendChild(frame);
+
+    // getBoundingClientRect() includes CSS interface zoom, while handle
+    // left/top/width/height live in the frame's unscaled local CSS pixels.
+    const getZoomScale = () => {
+      const frameRect = frame.getBoundingClientRect();
+      return {
+        x: frame.offsetWidth ? frameRect.width / frame.offsetWidth : 1,
+        y: frame.offsetHeight ? frameRect.height / frame.offsetHeight : 1,
+      };
+    };
+
+    const layout = () => {
+      if (!frame.isConnected) return;
+      const frameRect = frame.getBoundingClientRect();
+      const tableRect = table.getBoundingClientRect();
+      if (!frameRect.width || !tableRect.width) return;
+      const zoom = getZoomScale();
+      const top = (tableRect.top - frameRect.top) / zoom.y;
+      const height = tableRect.height / zoom.y;
+      const left = (tableRect.left - frameRect.left) / zoom.x;
+      const width = tableRect.width / zoom.x;
+
+      const colBounds = [];
+      const headCells = headRow.children;
+      if (headCells.length) {
+        colBounds.push(
+          (headCells[0].getBoundingClientRect().left - frameRect.left) / zoom.x
+        );
+        for (let i = 1; i < headCells.length; i++) {
+          colBounds.push(
+            (headCells[i - 1].getBoundingClientRect().right - frameRect.left) / zoom.x
+          );
+        }
+        colBounds.push(
+          (headCells[headCells.length - 1].getBoundingClientRect().right - frameRect.left) /
+            zoom.x
+        );
+      }
+      vHandles.forEach((handle, i) => {
+        const x = colBounds[i] ?? (i === 0 ? left : left + width);
+        handle.style.left = `${x}px`;
+        handle.style.top = `${top}px`;
+        handle.style.height = `${height}px`;
+      });
+
+      const rowBounds = [];
+      if (rowEls.length) {
+        rowBounds.push(
+          (rowEls[0].getBoundingClientRect().top - frameRect.top) / zoom.y
+        );
+        for (let i = 1; i < rowEls.length; i++) {
+          rowBounds.push(
+            (rowEls[i - 1].getBoundingClientRect().bottom - frameRect.top) / zoom.y
+          );
+        }
+        rowBounds.push(
+          (rowEls[rowEls.length - 1].getBoundingClientRect().bottom - frameRect.top) /
+            zoom.y
+        );
+      }
+      hHandles.forEach((handle, i) => {
+        const y = rowBounds[i] ?? (i === 0 ? top : top + height);
+        handle.style.top = `${y}px`;
+        handle.style.left = `${left}px`;
+        handle.style.width = `${width}px`;
+      });
+    };
+
+    let rafId = 0;
+    const scheduleLayout = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        layout();
+        return;
+      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        layout();
+      });
+    };
+
+    const beginResize = (downEvent, axis, boundary) => {
+      downEvent.preventDefault();
+      downEvent.stopPropagation();
+      const handle = downEvent.currentTarget;
+      handle.classList.add('dragging');
+      const startX = downEvent.clientX;
+      const startY = downEvent.clientY;
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = axis === 'col' ? 'col-resize' : 'row-resize';
+      const isCol = axis === 'col';
+      const idx = boundary === 0 ? 0 : boundary - 1;
+      const factor = boundary === 0 ? -1 : 1;
+      const zoom = getZoomScale();
+      const axisZoom = isCol ? zoom.x : zoom.y;
+      let values;
+      let startValue;
+      if (isCol) {
+        values = Array.from(headRow.children).map(
+          (cell) => cell.getBoundingClientRect().width / zoom.x
+        );
+        startValue = values[idx] || 100;
+        table.style.tableLayout = 'fixed';
+        let total = 0;
+        values.forEach((width, i) => {
+          cols[i].style.width = `${width}px`;
+          total += width;
+        });
+        table.style.width = `${total}px`;
+        frame.style.width = `${total}px`;
+      } else {
+        values = rowEls.map((row) => row.getBoundingClientRect().height / zoom.y);
+        startValue = values[idx] || TABLE_MIN_ROW_HEIGHT;
+      }
+      layout();
+
+      const onMove = (ev) => {
+        const delta = (isCol ? ev.clientX - startX : ev.clientY - startY) / axisZoom;
+        const min = isCol ? TABLE_MIN_COL_WIDTH : TABLE_MIN_ROW_HEIGHT;
+        const next = Math.max(min, startValue + factor * delta);
+        values[idx] = next;
+        if (isCol) {
+          cols[idx].style.width = `${next}px`;
+          const total = values.reduce((a, b) => a + b, 0);
+          table.style.width = `${total}px`;
+          frame.style.width = `${total}px`;
+        } else {
+          rowEls[idx].style.height = `${next}px`;
+        }
+        const stored = tableSizes.get(this.raw) || {};
+        if (isCol) stored.widths = values.slice();
+        else stored.heights = values.slice();
+        tableSizes.set(this.raw, stored);
+        layout();
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        handle.classList.remove('dragging');
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        layout();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+
+    vHandles.forEach((handle, i) =>
+      handle.addEventListener('mousedown', (e) => beginResize(e, 'col', i))
+    );
+    hHandles.forEach((handle, i) =>
+      handle.addEventListener('mousedown', (e) => beginResize(e, 'row', i))
+    );
+    scheduleLayout();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => {
+        if (!frame.isConnected) {
+          observer.disconnect();
+          return;
+        }
+        scheduleLayout();
+      });
+      observer.observe(table);
+    }
     return wrap;
   }
   ignoreEvent() {
@@ -282,7 +643,7 @@ function buildDecorations(view, callbacks) {
                 class: 'cm-link',
                 attributes: {
                   'data-href': href,
-                  title: modClickTitle('open link'),
+                  title: LINK_FOLLOW_TIP,
                 },
               }).range(nFrom, nTo)
             );
@@ -306,7 +667,7 @@ function buildDecorations(view, callbacks) {
                   class: 'cm-link',
                   attributes: {
                     'data-href': href,
-                    title: modClickTitle('open link'),
+                    title: LINK_FOLLOW_TIP,
                   },
                 }).range(labelFrom, labelTo)
               );
@@ -407,14 +768,10 @@ function buildDecorations(view, callbacks) {
             return false;
           }
 
-          case 'Table': {
-            const startLine = doc.lineAt(nFrom).number;
-            const endLine = doc.lineAt(nTo).number;
-            for (let l = startLine; l <= endLine; l++) {
-              decos.push(Decoration.line({ class: 'cm-table-line' }).range(doc.line(l).from));
-            }
+          case 'Table':
+            // Rendered as a block widget by tableField (block decorations are
+            // not allowed from ViewPlugins). Skip children either way.
             return false;
-          }
 
           case 'HorizontalRule': {
             const line = doc.lineAt(nFrom);
@@ -445,7 +802,7 @@ function buildDecorations(view, callbacks) {
           class: `cm-wikilink${exists ? '' : ' cm-wikilink-missing'}`,
           attributes: {
             'data-wikilink-target': wl.target,
-            title: exists ? modClickTitle(`open ${wl.target}`) : `Not found: ${wl.target}`,
+            title: LINK_FOLLOW_TIP,
           },
         }).range(wl.from, wl.to)
       );
@@ -461,8 +818,76 @@ function buildDecorations(view, callbacks) {
   return Decoration.set(decos, true);
 }
 
+function buildTableDecorations(state) {
+  const { doc } = state;
+  const decos = [];
+  const activeLines = new Set();
+  for (const r of state.selection.ranges) {
+    const fromLine = doc.lineAt(r.from).number;
+    const toLine = doc.lineAt(r.to).number;
+    const capped = Math.min(toLine, fromLine + 400);
+    for (let l = fromLine; l <= capped; l++) activeLines.add(l);
+  }
+  const tree = ensureSyntaxTree(state, doc.length, 250) || syntaxTree(state);
+  tree.iterate({
+    enter(ref) {
+      if (ref.name !== 'Table') return;
+      const startLine = doc.lineAt(ref.from);
+      const endLine = doc.lineAt(Math.max(ref.from, ref.to - 1));
+      let tableActive = false;
+      for (let l = startLine.number; l <= endLine.number; l++) {
+        if (activeLines.has(l)) {
+          tableActive = true;
+          break;
+        }
+      }
+      if (tableActive) {
+        // While editing a table, show its raw Markdown source.
+        for (let l = startLine.number; l <= endLine.number; l++) {
+          decos.push(Decoration.line({ class: 'cm-table-line' }).range(doc.line(l).from));
+        }
+      } else {
+        const raw = doc.sliceString(startLine.from, endLine.to);
+        if (parseMarkdownTable(raw)) {
+          const rangeTo =
+            endLine.to < doc.length && doc.sliceString(endLine.to, endLine.to + 1) === '\n'
+              ? endLine.to + 1
+              : endLine.to;
+          decos.push(
+            Decoration.replace({
+              widget: new TableWidget(raw),
+              block: true,
+            }).range(startLine.from, rangeTo)
+          );
+        }
+      }
+      return false;
+    },
+  });
+  return Decoration.set(decos, true);
+}
+
+// Block replacements (the rendered table) must come from a StateField, not a
+// ViewPlugin. Rebuild when the document, selection, or preview refresh changes.
+const tableField = StateField.define({
+  create(state) {
+    return buildTableDecorations(state);
+  },
+  update(value, tr) {
+    if (
+      tr.docChanged ||
+      tr.selection ||
+      tr.effects.some((e) => e.is(refreshPreviewEffect))
+    ) {
+      return buildTableDecorations(tr.state);
+    }
+    return value.map(tr.changes);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 export function livePreview(callbacks) {
-  return ViewPlugin.fromClass(
+  const plugin = ViewPlugin.fromClass(
     class {
       constructor(view) {
         this.callbacks = callbacks;
@@ -485,6 +910,7 @@ export function livePreview(callbacks) {
       decorations: (v) => v.decorations,
     }
   );
+  return [plugin, tableField];
 }
 
 export function toggleTaskAt(view, pos) {

@@ -147,7 +147,7 @@ Linux notes:
   instead of `⌘` (`Ctrl+O`, `Ctrl+N`, `Ctrl+S`, `Ctrl+W`, `Ctrl+B`, `Ctrl+I`,
   `Ctrl+E`, `Ctrl+K`, `Ctrl++`/`Ctrl+-`/`Ctrl+0` for zoom), and tooltips/hints
   show `Ctrl` instead of `⌘`. Links open with **Ctrl+click** (Meta/`⌘` does
-  not apply on Linux).
+  not apply on Linux). On macOS both `⌘`-click and `Ctrl`-click open links.
 - The `.deb` and `.rpm` packages install the `ytt` CLI to `/usr/bin/ytt`. For
   AppImage or source builds, run `./scripts/install-cli.sh` (or
   `./scripts/install-cli.sh --user`) once to put `ytt` on your `PATH`, or set
@@ -218,7 +218,8 @@ ytt ~/notes/wiki    # relative and absolute paths both work
 - `[[subfolder/filename.pdf]]` — links to PDFs open the PDF in an embedded viewer tab with page navigation, zoom, fit-width and an “Open externally” button.
 - `[[filename.md|Custom label]]` — show custom text for a link.
 - Links try the vault root first, then the current note's folder, then a unique filename anywhere in the vault. `[[filename.md]]` therefore works from subfolders too.
-- **Opening links:** `⌘`-click (Cmd on macOS) or `Ctrl`-click (Linux/Windows) **only on the link text** opens the target in a new tab. A plain click — even on a link — just moves the cursor so you can edit; clicking elsewhere on a line that contains a link never opens it.
+- **Opening links:** `⌘`-click (Cmd on macOS; `Ctrl`-click also works on macOS) or `Ctrl`-click (Linux/Windows) **only on the link text** opens the target in a new tab, external URL, or jumps to a heading for section links such as `[Jump](#my-heading)` and `[Other](note.md#section)`. Hovering any link shows a pointer cursor and an OS-specific tooltip (“Cmd+Click to follow” on macOS, “Ctrl+Click to follow” on Linux/Windows). A plain click — even on a link — just moves the cursor so you can edit; clicking elsewhere on a line that contains a link never opens it.
+- **Tables:** GFM pipe tables render as real HTML tables (alignment, bold, italic, code, links and wikilink labels). Drag any table edge or column/row border to resize columns and rows (sizes are kept while the app is running). Clicking a rendered table shows its raw Markdown for editing; move the cursor to another line to render it again.
 - Cmd/Ctrl-clicking a missing `.md` link asks whether to create the note.
 - Other non-markdown files (images, etc.) open with your default system app (`open` on macOS, `xdg-open` on Linux).
 - Images embedded in notes with `![alt](path)` render inline.

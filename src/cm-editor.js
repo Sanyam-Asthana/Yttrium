@@ -23,7 +23,7 @@ import {
 import { tags as t } from '@lezer/highlight';
 import { vim, Vim, getCM } from '@replit/codemirror-vim';
 import { livePreview, refreshPreviewEffect, toggleTaskAt } from './live-preview.js';
-import { isPrimaryMod } from './platform.js';
+import { isLinkOpenModifier } from './platform.js';
 
 // ---------------------------------------------------------------------------
 // Vim Ex commands (registered once; they dispatch to the active editor)
@@ -402,7 +402,12 @@ const livePreviewTheme = EditorView.baseTheme({
   },
   '.cm-syntax-mark': { color: 'var(--fg-faint)' },
   '.cm-syntax-url': { color: 'var(--fg-faint)', fontSize: '0.92em' },
-  '.cm-link': { color: 'var(--accent)', textDecoration: 'underline', textUnderlineOffset: '2px' },
+  '.cm-link': {
+    color: 'var(--accent)',
+    textDecoration: 'underline',
+    textUnderlineOffset: '2px',
+    cursor: 'pointer',
+  },
   '.cm-image-source': { color: 'var(--fg-muted)' },
   '.cm-quote-line': {
     borderLeft: '3px solid var(--accent)',
@@ -431,6 +436,84 @@ const livePreviewTheme = EditorView.baseTheme({
     fontFamily: 'var(--mono-font-family)',
     fontSize: '0.9em',
     color: 'var(--fg-muted)',
+  },
+  '.cm-table-widget': {
+    padding: '0.5em 6px',
+    overflowX: 'auto',
+  },
+  '.cm-table-frame': {
+    position: 'relative',
+    width: '100%',
+  },
+  '.cm-table-resize-handle': {
+    position: 'absolute',
+    zIndex: '3',
+    background: 'transparent',
+    touchAction: 'none',
+  },
+  '.cm-table-resize-v': {
+    width: '9px',
+    marginLeft: '-4.5px',
+    cursor: 'col-resize',
+  },
+  '.cm-table-resize-row': {
+    height: '9px',
+    marginTop: '-4.5px',
+    cursor: 'row-resize',
+  },
+  '.cm-table-resize-v:hover, .cm-table-resize-v.dragging': {
+    background:
+      'linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 6px, transparent 6px)',
+  },
+  '.cm-table-resize-row:hover, .cm-table-resize-row.dragging': {
+    background:
+      'linear-gradient(to bottom, transparent 3px, var(--accent) 3px, var(--accent) 6px, transparent 6px)',
+  },
+  '.cm-table-widget table': {
+    borderCollapse: 'collapse',
+    width: '100%',
+    fontSize: '0.95em',
+    lineHeight: '1.5',
+  },
+  '.cm-table-widget th, .cm-table-widget td': {
+    border: '1px solid var(--border)',
+    padding: '6px 10px',
+    verticalAlign: 'top',
+    textAlign: 'left',
+  },
+  '.cm-table-widget th': {
+    background: 'var(--bg-panel)',
+    fontWeight: '600',
+    color: 'var(--fg)',
+  },
+  '.cm-table-widget tbody tr:nth-child(even) td': {
+    background: 'color-mix(in srgb, var(--bg-panel) 50%, transparent)',
+  },
+  '.cm-table-widget [data-align="center"]': { textAlign: 'center' },
+  '.cm-table-widget [data-align="right"]': { textAlign: 'right' },
+  '.cm-table-widget code': {
+    fontFamily: 'var(--mono-font-family)',
+    fontSize: '0.9em',
+    backgroundColor: 'var(--code-bg)',
+    border: '1px solid var(--code-border)',
+    borderRadius: '4px',
+    padding: '0.08em 0.3em',
+  },
+  '.cm-table-widget strong': { fontWeight: '700' },
+  '.cm-table-widget em': { fontStyle: 'italic' },
+  '.cm-table-widget del': { textDecoration: 'line-through', color: 'var(--fg-muted)' },
+  '.cm-table-widget .cm-table-link': {
+    color: 'var(--accent)',
+    textDecoration: 'underline',
+    textUnderlineOffset: '2px',
+    cursor: 'pointer',
+  },
+  '.cm-table-widget .cm-wikilink': {
+    color: 'var(--accent)',
+    backgroundColor: 'var(--accent-soft)',
+    borderRadius: '4px',
+    padding: '0.08em 0.28em',
+    cursor: 'pointer',
   },
   '.cm-hr-line': { padding: '0.35em 0' },
   '.cm-hr-widget': {
@@ -672,27 +755,55 @@ export class CmEditor {
       'mousedown',
       (e) => {
         if (e.button !== 0) return;
-        const mod = isPrimaryMod(e);
+        const mod = isLinkOpenModifier(e);
+
+        // Table border/edge handles resize columns/rows; let their own
+        // mousedown listener manage the drag.
+        if (e.target.closest && e.target.closest('.cm-table-resize-handle')) return;
+
+        const tableLink = e.target.closest && e.target.closest('.cm-table-link');
+        if (tableLink && mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const href = tableLink.dataset.href;
+          if (href) this.callbacks.onOpenLink?.(href);
+          return;
+        }
 
         const wiki = e.target.closest && e.target.closest('[data-wikilink-target]');
-        if (wiki) {
-          if (mod) {
-            e.preventDefault();
-            e.stopPropagation();
-            const target = wiki.dataset.wikilinkTarget;
-            if (target) this.callbacks.onOpenWikilink?.(target);
-          }
+        if (wiki && mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const target = wiki.dataset.wikilinkTarget;
+          if (target) this.callbacks.onOpenWikilink?.(target);
           return;
         }
 
         const link = e.target.closest && e.target.closest('.cm-link');
-        if (link) {
-          if (mod) {
-            e.preventDefault();
-            e.stopPropagation();
-            const href = link.dataset.href;
-            if (href) this.callbacks.onOpenLink?.(href);
-          }
+        if (link && mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const href = link.dataset.href;
+          if (href) this.callbacks.onOpenLink?.(href);
+          return;
+        }
+
+        // Clicking a rendered table puts the caret on its first source line,
+        // which switches that block back to editable raw Markdown.
+        const tableWidget = e.target.closest && e.target.closest('.cm-table-widget');
+        if (tableWidget) {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            const pos = this.view.posAtDOM(tableWidget);
+            const line = this.view.state.doc.lineAt(pos);
+            this.view.dispatch({
+              selection: EditorSelection.cursor(line.from),
+              scrollIntoView: true,
+              userEvent: 'select.pointer',
+            });
+            this.view.focus();
+          } catch (_) { /* ignore */ }
           return;
         }
 
@@ -739,6 +850,56 @@ export class CmEditor {
 
   refreshPreview() {
     this.view.dispatch({ effects: refreshPreviewEffect.of(null) });
+  }
+
+  // Scroll to (and place the caret on) a heading matching a `#anchor` link.
+  scrollToAnchor(rawAnchor) {
+    if (!rawAnchor) return false;
+    let anchor = String(rawAnchor).replace(/^#/, '');
+    try {
+      anchor = decodeURIComponent(anchor);
+    } catch (_) { /* keep raw */ }
+    const stripMd = (s) =>
+      String(s)
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/[*_`~]/g, '')
+        .replace(/\s+#+\s*$/, '')
+        .trim();
+    const slugify = (s) =>
+      stripMd(s)
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-');
+    const targetSlug = slugify(anchor);
+    const targetLower = anchor.toLowerCase().trim();
+    let targetPos = null;
+    const counts = new Map();
+    for (let i = 1; i <= this.view.state.doc.lines; i++) {
+      const line = this.view.state.doc.line(i);
+      const m = /^( {0,3})(#{1,6})[ \t]+(.*?)\s*$/.exec(line.text);
+      if (!m) continue;
+      const text = stripMd(m[3]);
+      let slug = slugify(text);
+      const count = counts.get(slug) || 0;
+      counts.set(slug, count + 1);
+      if (count > 0) slug = `${slug}-${count}`;
+      if (
+        slug === targetSlug ||
+        text.toLowerCase() === targetLower
+      ) {
+        targetPos = line.from + m[1].length + m[2].length + 1;
+        break;
+      }
+    }
+    if (targetPos === null) return false;
+    this.view.dispatch({
+      selection: EditorSelection.cursor(targetPos),
+      effects: EditorView.scrollIntoView(targetPos, { y: 'center' }),
+      userEvent: 'select',
+    });
+    this.view.focus();
+    return true;
   }
 
   insertText(text) {

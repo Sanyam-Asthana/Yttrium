@@ -133,11 +133,20 @@ const fixture = {
       '',
       'Link to [[sub/other.md|Other note]] and a missing [[missing.md]].',
       '',
+      'Jump to [the quote](#a-quote-for-you).',
+      '',
       'Also a pdf: [[sub/paper.pdf]].',
       '',
       '- [ ] task one',
       '- [x] done task',
       '- bullet item',
+      '',
+      '| Name | Role | Score |',
+      '| :--- | :---: | ---: |',
+      '| Alice | **Dev** | 10 |',
+      '| Bob | `QA` [site](https://example.com/table) | 8 |',
+      '',
+      '## A quote for you',
       '',
       '> A quote for you',
       '',
@@ -154,6 +163,10 @@ const fixture = {
       '# Other note',
       '',
       'Back to [[index.md]].',
+      '',
+      '[Back to welcome](../index.md#welcome-to-yttrium)',
+      '',
+      '## Target Section',
       '',
       `![pic](${DATA_IMAGE})`,
       '',
@@ -338,7 +351,185 @@ async function main() {
   check('Inactive code fence lines collapsed', collapsedFences.length === 2, `found ${collapsedFences.length}`);
   const strong = await page.$('.cm-strong');
   check('Bold text decorated', strong !== null);
+
+  // GFM tables render as HTML when the cursor is outside the table.
+  await page.waitForSelector('.cm-table-widget table');
+  const tableInfo = await page.evaluate(() => {
+    const table = document.querySelector('.cm-table-widget table');
+    const headers = Array.from(table.querySelectorAll('thead th')).map((th) => ({
+      text: th.textContent.trim(),
+      align: th.dataset.align || '',
+    }));
+    const rows = Array.from(table.querySelectorAll('tbody tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('td')).map((td) => ({
+        text: td.textContent.trim(),
+        html: td.innerHTML,
+        align: td.dataset.align || '',
+      }))
+    );
+    return { headers, rows, cellCount: table.querySelectorAll('th, td').length };
+  });
+  check(
+    'Markdown table renders as an HTML table',
+    tableInfo.headers.length === 3 &&
+      tableInfo.headers[0].text === 'Name' &&
+      tableInfo.headers[1].text === 'Role' &&
+      tableInfo.headers[2].text === 'Score' &&
+      tableInfo.headers[0].align === 'left' &&
+      tableInfo.headers[1].align === 'center' &&
+      tableInfo.headers[2].align === 'right' &&
+      tableInfo.rows.length === 2 &&
+      tableInfo.rows[0][0].text === 'Alice' &&
+      tableInfo.rows[1][0].text === 'Bob' &&
+      tableInfo.cellCount === 9,
+    JSON.stringify(tableInfo)
+  );
+  check(
+    'Table cells render bold/code formatting and column alignment',
+    tableInfo.rows[0][1].html.includes('<strong>Dev</strong>') &&
+      tableInfo.rows[0][2].align === 'right' &&
+      tableInfo.rows[1][1].html.includes('<code>QA</code>') &&
+      tableInfo.rows[1][1].html.includes('cm-table-link') &&
+      tableInfo.rows[1][1].align === 'center',
+    JSON.stringify(tableInfo.rows)
+  );
+
+  // All link kinds show a pointer cursor and the follow tooltip.
+  const linkStyles = await page.evaluate(() => {
+    const pick = (sel) => {
+      const el = document.querySelector(sel);
+      return el
+        ? { cursor: getComputedStyle(el).cursor, title: el.getAttribute('title') }
+        : null;
+    };
+    return {
+      markdown: pick('.cm-link'),
+      wiki: pick('.cm-wikilink-chip'),
+      table: pick('.cm-table-link'),
+    };
+  });
+  check(
+    'All link types show pointer cursor and follow tooltip',
+    linkStyles.markdown &&
+      linkStyles.markdown.cursor === 'pointer' &&
+      linkStyles.markdown.title === 'Cmd+Click to follow' &&
+      linkStyles.wiki &&
+      linkStyles.wiki.cursor === 'pointer' &&
+      linkStyles.wiki.title === 'Cmd+Click to follow' &&
+      linkStyles.table &&
+      linkStyles.table.cursor === 'pointer' &&
+      linkStyles.table.title === 'Cmd+Click to follow',
+    JSON.stringify(linkStyles)
+  );
+
+  // Tables expose draggable handles on every column/row edge and border.
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('.cm-table-resize-handle')).every(
+      (h) => h.style.left !== '' && h.style.top !== ''
+    )
+  );
+  const measureTable = () =>
+    page.evaluate(() => {
+      const table = document.querySelector('.cm-table-widget table');
+      return {
+        tableWidth: table.getBoundingClientRect().width,
+        colWidths: Array.from(table.querySelectorAll('thead th')).map(
+          (th) => th.getBoundingClientRect().width
+        ),
+        rowHeights: Array.from(table.querySelectorAll('tr')).map(
+          (tr) => tr.getBoundingClientRect().height
+        ),
+        colHandles: document.querySelectorAll('.cm-table-resize-v').length,
+        rowHandles: document.querySelectorAll('.cm-table-resize-row').length,
+      };
+    });
+  const dragHandle = async (selector, dx, dy) => {
+    const locator = page.locator(selector);
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(80);
+  };
+  const beforeResize = await measureTable();
+  check(
+    'Table has resize handles on all column and row borders',
+    beforeResize.colHandles === 4 && beforeResize.rowHandles === 4,
+    JSON.stringify(beforeResize)
+  );
+  await dragHandle('.cm-table-resize-v[data-boundary="1"]', 50, 0);
+  const afterColResize = await measureTable();
+  check(
+    'Dragging an inner vertical border resizes the column and table width',
+    Math.abs(afterColResize.colWidths[0] - beforeResize.colWidths[0] - 50) < 4 &&
+      Math.abs(afterColResize.tableWidth - beforeResize.tableWidth - 50) < 4,
+    JSON.stringify({ beforeResize, afterColResize })
+  );
+  await dragHandle('.cm-table-resize-row[data-boundary="1"]', 0, 24);
+  const afterRowResize = await measureTable();
+  check(
+    'Dragging an inner horizontal border resizes the row height',
+    Math.abs(afterRowResize.rowHeights[0] - beforeResize.rowHeights[0] - 24) < 4,
+    JSON.stringify({ beforeResize, afterRowResize })
+  );
+  await dragHandle('.cm-table-resize-v[data-boundary="3"]', 24, 0);
+  const afterOuterColResize = await measureTable();
+  check(
+    'Dragging the outer right edge resizes the last column',
+    Math.abs(
+      afterOuterColResize.colWidths[2] - afterRowResize.colWidths[2] - 24
+    ) < 4,
+    JSON.stringify({ afterRowResize, afterOuterColResize })
+  );
+  await dragHandle('.cm-table-resize-row[data-boundary="3"]', 0, 16);
+  const afterOuterRowResize = await measureTable();
+  check(
+    'Dragging the outer bottom edge resizes the last row',
+    Math.abs(
+      afterOuterRowResize.rowHeights[2] - afterOuterColResize.rowHeights[2] - 16
+    ) < 4,
+    JSON.stringify({ afterOuterColResize, afterOuterRowResize })
+  );
+
+  // Clicking the rendered table switches that block back to raw Markdown.
+  await page.click('.cm-table-widget td');
+  await page.waitForFunction(() => !document.querySelector('.cm-table-widget'));
+  check(
+    'Clicking a rendered table reveals raw Markdown for editing',
+    (await page.textContent('.cm-content')).includes('| Name | Role | Score |')
+  );
+  await page.keyboard.press('g');
+  await page.keyboard.press('g');
+  await page.waitForSelector('.cm-table-widget table');
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('.cm-table-resize-handle')).every(
+      (h) => h.style.left !== '' && h.style.top !== ''
+    )
+  );
+  const afterRerender = await measureTable();
+  check(
+    'Resized table keeps its dimensions after re-render',
+    Math.abs(afterRerender.tableWidth - afterOuterRowResize.tableWidth) < 2 &&
+      Math.abs(afterRerender.rowHeights[2] - afterOuterRowResize.rowHeights[2]) < 2,
+    JSON.stringify({ afterOuterRowResize, afterRerender })
+  );
+  check('Table re-renders after moving the cursor away', true);
   await page.screenshot({ path: `${outDir}/01-editor-live-preview.png` });
+
+  // Ctrl+click on a same-document section link jumps to the heading.
+  await page.locator('.cm-link', { hasText: 'the quote' }).click({ modifiers: ['Control'] });
+  await page.waitForTimeout(150);
+  const jumpedLine = await page.evaluate(() => {
+    const v = window.__yttriumDebug.state.editor.view;
+    return v.state.doc.lineAt(v.state.selection.main.head).text;
+  });
+  check('Ctrl+click on a section link jumps to the heading', jumpedLine.includes('A quote for you'), jumpedLine);
+  await page.keyboard.press('g');
+  await page.keyboard.press('g');
 
   // Toolbar show/hide toggle in the lower sidebar panel
   check('Markdown toolbar visible by default', await page.$eval('#toolbar', (el) => !el.hidden));
@@ -358,10 +549,22 @@ async function main() {
   await page.keyboard.press('Meta+=');
   await page.waitForFunction(() => document.body.style.zoom === '1.1');
   check('Cmd + zooms interface in to 110%', (await page.evaluate(() => document.body.style.zoom)) === '1.1');
+  const zoomHandleAlignment = () =>
+    page.evaluate(() => {
+      const handle = document.querySelector('.cm-table-resize-v[data-boundary="1"]');
+      const firstHeader = document.querySelector('.cm-table-widget thead th');
+      const hr = handle.getBoundingClientRect();
+      const tr = firstHeader.getBoundingClientRect();
+      return Math.abs(hr.left + hr.width / 2 - tr.right);
+    });
+  const alignAt110 = await zoomHandleAlignment();
+  check('Table column resize handles align at 110% zoom', alignAt110 < 2, String(alignAt110));
   await page.keyboard.press('Meta+-');
   await page.keyboard.press('Meta+-');
   await page.waitForFunction(() => document.body.style.zoom === '0.9');
   check('Cmd - zooms interface out to 90%', (await page.evaluate(() => document.body.style.zoom)) === '0.9');
+  const alignAt90 = await zoomHandleAlignment();
+  check('Table column resize handles align at 90% zoom', alignAt90 < 2, String(alignAt90));
   await page.waitForTimeout(450);
   check('Zoom level persisted in settings', (await page.evaluate(() => window.__mock.settings.zoom)) === 0.9);
   await page.click('#theme-btn');
@@ -418,6 +621,21 @@ async function main() {
   await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
   check('Cmd-clicking wikilink chip opens it in a new tab', (await page.textContent('.tab.active .tab-title')) === 'other');
   check('Second tab shows target note content', (await page.textContent('.cm-content')).includes('Other note'));
+
+  // Cross-document section link: opens the target tab and jumps to the heading.
+  await page.locator('.cm-link', { hasText: 'Back to welcome' }).click({ modifiers: ['Meta'] });
+  await page.waitForFunction(() => document.querySelector('.tab.active .tab-title')?.textContent === 'index');
+  const crossAnchorLine = await page.evaluate(() => {
+    const v = window.__yttriumDebug.state.editor.view;
+    return v.state.doc.lineAt(v.state.selection.main.head).text;
+  });
+  check(
+    'Link with path#section opens the note at that heading',
+    crossAnchorLine.includes('Welcome to Yttrium'),
+    crossAnchorLine
+  );
+  await page.click('.tab:nth-child(2)');
+  await page.waitForFunction(() => document.querySelector('.tab.active .tab-title')?.textContent === 'other');
   await page.waitForSelector('.cm-image-widget img');
   check('Markdown image rendered as widget on inactive line', (await page.$eval('.cm-image-widget img', (img) => img.src.startsWith('data:image/svg') || img.src.includes('svg'))) === true);
   check('Normal markdown link rendered with link mark', (await page.$$('.cm-link')).length > 0);
@@ -427,10 +645,10 @@ async function main() {
   await page.waitForTimeout(120);
   let urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
   check('Plain click on markdown link does not open URL', urlCalls.length === 0, JSON.stringify(urlCalls));
-  await page.locator('.cm-link', { hasText: 'external' }).click({ modifiers: ['Meta'] });
+  await page.locator('.cm-link', { hasText: 'external' }).click({ modifiers: ['Control'] });
   await page.waitForTimeout(150);
   urlCalls = await page.evaluate(() => window.__mock.calls.filter((c) => c.cmd === 'open_url'));
-  check('Cmd-click on markdown link text opens external URL', urlCalls.some((c) => c.args.url === 'https://example.com'), JSON.stringify(urlCalls));
+  check('Ctrl+click on markdown link text opens external URL', urlCalls.some((c) => c.args.url === 'https://example.com'), JSON.stringify(urlCalls));
   // Cmd-clicking at the end of the link line (outside link text) must not open.
   await page.evaluate(() => { window.__mock.calls.length = 0; });
   const extLine = page.locator('.cm-line', { hasText: 'external' }).first();
@@ -1147,7 +1365,11 @@ async function main() {
   check('Linux toolbar tooltips use Ctrl', (await page3.getAttribute('.fmt-btn[data-cmd="bold"]', 'title')).includes('Ctrl+B'));
   await page3.waitForSelector('.cm-wikilink-chip[data-wikilink-target="notes.md"]');
   const chipTitle = await page3.getAttribute('.cm-wikilink-chip[data-wikilink-target="notes.md"]', 'title');
-  check('Linux wikilink chip tooltip mentions Ctrl-click', chipTitle.includes('Ctrl-click') && !chipTitle.includes('⌘'), chipTitle);
+  check(
+    'Linux wikilink chip tooltip shows Ctrl+Click to follow',
+    chipTitle === 'Ctrl+Click to follow',
+    chipTitle
+  );
 
   // Ctrl + / Ctrl - / Ctrl 0 zoom on Linux; Meta shortcuts are not used.
   await page3.keyboard.press('Control+=');
